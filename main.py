@@ -67,25 +67,30 @@ def btn(p, s, fn, side="left", bg=GRAY, **kw):
     return b
 
 
-class App:
+from studio import Studio
+
+
+class App(Studio):
     def __init__(self, r):
         self.r = r
-        r.title("AI Point Stabilizer  0.3.0   /   智能视频稳定器")
+        r.title("AI Point Stabilizer  0.4.0   /   智能视频稳定器")
         r.configure(bg=BG)
         r.geometry(
-            f"{min(1400, r.winfo_screenwidth())}x{min(850, r.winfo_screenheight() - 80)}"
+            f"{min(1550, r.winfo_screenwidth())}x{min(945, r.winfo_screenheight() - 80)}"
         )
-        r.minsize(1080, 660)
+        self.small = r.winfo_screenheight() < 880
+        r.minsize(1080, 655 if self.small else 780)
         r.option_add("*Font", "{Microsoft YaHei UI} 10")
         self.path = None
         self.paths = []
         self.rows = None
         self.mode = 0
         self.view = 2
+
         self.split = 0.5
         self.busy = self.playing = False
         self.jobs = queue.Queue()
-        self.timer = None
+        self.saved = {}
         self.i = 0
         self.points = []
         self.box = None
@@ -99,63 +104,111 @@ class App:
         r.iconphoto(True, self.mark)
         tk.Label(bar, image=self.mark, bg=BG).pack(side="left")
         label(bar, "AI Point Stabilizer", size=14, bold=True)
-        btn(bar, "＋ 导入", self.load)
-        btn(bar, "保存项目", self.save)
-        btn(bar, "打开项目", self.open_project)
-        btn(bar, "  导出视频  ↗ ", self.render, "right", ACC)
-        btn(bar, "轻剪辑 · 60 fps", self.edit, "right", ACC)
-        btn(bar, "◇  模型服务", self.api, "right")
+        for name, items in [
+            (
+                "文件",
+                [
+                    ("导入视频", self.load),
+                    ("打开项目", self.open_project),
+                    ("保存项目", self.save),
+                    ("原速稳定导出", self.render),
+                ],
+            ),
+            (
+                "编辑",
+                [
+                    ("曲线与 AI 剪辑", self.edit),
+                    ("重置倍率", self.reset_speed),
+                    ("恢复全片", lambda: self.trim(None)),
+                ],
+            ),
+            (
+                "视图",
+                [
+                    ("原始", lambda: self.show(0)),
+                    ("稳定后", lambda: self.show(1)),
+                    ("对比", lambda: self.show(2)),
+                    ("跟踪标记", self.overlay),
+                ],
+            ),
+            ("设置", [("模型服务", self.api), ("预览声音", self.toggle_audio)]),
+        ]:
+            b = tk.Menubutton(
+                bar,
+                text=name,
+                bg=BG,
+                fg=FG,
+                activebackground=GRAY,
+                activeforeground=FG,
+                padx=12,
+                relief="flat",
+            )
+            menu = tk.Menu(
+                b,
+                tearoff=False,
+                bg=PANEL,
+                fg=FG,
+                activebackground=ACC,
+                activeforeground=FG,
+            )
+            for text, cmd in items:
+                menu.add_command(label=text, command=cmd)
+            b.config(menu=menu)
+            b.pack(side="left")
+        btn(bar, "   导出视频  ↗  ", self.export_timeline, "right", ACC)
+        btn(bar, "☁  模型服务", self.api, "right")
+        btn(bar, "✦  AI 剪辑", self.edit, "right")
         st = frame(r, "bottom", bg=BG)
-        label(st, "●  CPU 本地跟踪", color=GREEN)
-        self.status = label(st, "导入视频，选择跟踪方式后开始分析", color=DIM)
-        self.info = label(st, "", "right", DIM)
-        self.timeline = tk.Canvas(
-            r,
-            bg=PANEL,
-            height=142,
-            highlightthickness=0,
-        )
-        self.timeline.pack(side="bottom", fill="x", pady=2)
-        for k in ["<Button-1>", "<B1-Motion>"]:
-            self.timeline.bind(k, self.seek)
-        self.timeline.bind("<Configure>", lambda _: self.drawtime())
-        left = frame(r, "left", "y", width=202, padx=7, pady=6)
+        label(st, "●   本地模式", color=GREEN)
+        self.cache_label = label(st, "CPU  ·  轻量预览", color=DIM, size=9)
+        self.info = label(st, "", "right", DIM, 9)
+        self.status = label(st, "导入视频或打开项目", color=DIM, size=9)
+        self.timeline_init(r)
+        left = frame(r, "left", "y", width=224 if self.small else 230, padx=9, pady=6)
         left.pack_propagate(False)
-        label(frame(left), "素材库", bold=True, size=12)
-        self.files = tk.Listbox(
-            left,
-            bg=BG,
-            fg=FG,
-            selectbackground=ACC,
-            bd=0,
-            highlightthickness=0,
-            height=6,
-            exportselection=False,
-        )
-        self.files.pack(fill="x", pady=7)
-        self.files.bind("<<ListboxSelect>>", self.switch)
+        shelf_head = frame(left)
+        label(shelf_head, "素材库", bold=True, size=12)
+        btn(shelf_head, "＋", self.load, "right", PANEL)
+        self.library(left)
+        frame(left, height=1, bg=GRAY)
         tools = frame(left)
         label(tools, "跟踪点", bold=True, size=11)
         btn(tools, "清空", self.clear, "right")
-        self.tracklist = label(left, "自动检测画面特征", "top", GREEN, justify="left")
-        label(
-            left,
-            "首帧选点或框选主体\n右键撤销最后一个点\n原始视图 Shift+点击修正\n拖动白线对比效果\n← → 逐帧    空格播放",
-            "bottom",
-            DIM,
-            9,
-            justify="left",
+        self.tracklist = label(
+            left, "自动检测画面特征", "top", GREEN, justify="left", anchor="w"
         )
-        right = frame(r, "right", "y", width=268, padx=10, pady=4)
+        self.tracklist.pack_configure(fill="x")
+        self.tracking_info = label(left, "", "top", DIM, 9, justify="left", anchor="w")
+        self.tracking_info.pack_configure(fill="x")
+        self.tracklist.config(wraplength=184)
+
+        btn(left, "打开项目", self.open_project, "bottom", GRAY).pack_configure(
+            fill="x"
+        )
+        btn(left, "保存项目", self.save, "bottom", GRAY).pack_configure(fill="x")
+        right = frame(
+            r, "right", "y", width=274 if self.small else 285, padx=12, pady=5
+        )
         right.pack_propagate(False)
         label(frame(right), "稳定设置", bold=True, size=12)
         t = frame(right)
+        label(t, "稳定模式", size=9, color=DIM)
         self.modes = []
-        for i, s in enumerate(["自动", "单点", "多点", "AI 框", "商品"]):
-            self.modes.append(
-                btn(t, s, lambda i=i: self.choose(i), bg=ACC if not i else GRAY)
+        for i, s in enumerate(["全局防抖", "单点", "多点", "AI 框选", "商品锁定"]):
+            if i == 1:
+                tools = frame(right)
+                tools.pack_configure(pady=4)
+            large = i in (0, 4)
+            b = btn(
+                t if large else tools,
+                s if large else ["", "⊕    单点", "△    多点", "⛶    框选"][i],
+                lambda i=i: self.choose(i),
+                bg=ACC if not i else GRAY,
             )
-            self.modes[-1].config(padx=4, font=("Microsoft YaHei UI", 9))
+            b.config(padx=6, pady=5 if large else 8, font=("Microsoft YaHei UI", 9))
+            b.pack_configure(expand=True, fill="x")
+            self.modes.append(b)
+        frame(right, height=1, bg=GRAY)
         self.labels = {}
         self.v = {}
         for k, s, val in [
@@ -165,36 +218,24 @@ class App:
             ("zoom", "最大放大", 115),
         ]:
             row = frame(right)
-            label(row, s, size=9)
+            label(row, s, size=10)
+            row.pack_configure(pady=0 if self.small else 4)
             num = label(row, str(val) + "%", "right", DIM, 9)
+            num.config(bg=BG, fg=FG, width=5, pady=3)
             self.labels[k] = num
             v = self.v[k] = tk.IntVar(value=val)
             a, b = LIMITS[k]
-            tk.Scale(
-                right,
-                from_=a,
-                to=b,
-                orient="horizontal",
-                variable=v,
-                showvalue=0,
-                bd=0,
-                highlightthickness=0,
-                bg=ACC,
-                troughcolor=GRAY,
-                activebackground=FG,
-                width=8,
-                sliderlength=14,
-                command=lambda x, num=num: (num.config(text=x + "%"), self.update()),
-            ).pack(fill="x", padx=7, pady=2)
+            self.slider(row, v, a, b, num)
+        checks = frame(right, pady=5)
         for k, s, val in [
-            ("lock", "位置锁定（商品模式自动构图）", 0),
+            ("lock", "位置锁定", 0),
             ("rotate", "旋转补偿", 1),
-            ("scale", "缩放补偿", 0),
-            ("crop", "自动裁切 · 超限镜像填边", 1),
+            ("scale", "缩放补偿 · Z 轴", 0),
+            ("crop", "自动裁切", 1),
         ]:
             v = self.v[k] = tk.BooleanVar(value=val)
             tk.Checkbutton(
-                right,
+                checks,
                 text=s,
                 variable=v,
                 command=self.update,
@@ -204,25 +245,44 @@ class App:
                 activeforeground=FG,
                 activebackground=PANEL,
                 font=("Microsoft YaHei UI", 9),
-            ).pack(anchor="w", pady=1)
-        self.start = btn(right, "      ✦   开始分析      ", self.analyze, "top", ACC)
+            ).grid(
+                row=int(k in ("scale", "crop")),
+                column=int(k in ("rotate", "crop")),
+                sticky="w",
+                pady=2,
+            )
+        self.start = btn(right, "      ✦   开始分析      ", self.analyze, "bottom", ACC)
         self.start.pack_configure(fill="x")
-        self.crop = label(right, "", "top", GREEN, 9)
+        self.crop = label(right, "", "bottom", GREEN, 9)
+        if not self.small:
+            self.tip = label(
+                right,
+                "拖动紫色节点调整倍率\n点击波形设置高光，右键卡点",
+                "top",
+                DIM,
+                9,
+                justify="left",
+            )
+
         mid = frame(r, "left", "both", BG, True, padx=7)
         tabs = frame(mid, bg=BG)
-        self.tabs = []
-        for i, s in enumerate(["原始", "稳定后", "对比"]):
-            self.tabs.append(
-                btn(tabs, s, lambda i=i: self.show(i), bg=ACC if i == 2 else GRAY)
-            )
         self.conf = label(tabs, "", "right", GREEN, 9)
-        play = frame(mid, "bottom", bg=BG)
-        self.tc = label(play, "00:00:00.000", color=DIM)
-        btn(play, "|◀", lambda: self.goto(0))
-        btn(play, "◀", lambda: self.goto(self.i - 1))
-        self.pb = btn(play, " ▶ ", self.toggle)
-        btn(play, "▶|", lambda: self.goto(self.i + 1))
-        label(play, "静音预览", "right", DIM, 9)
+        self.hudbtn = btn(tabs, "◎  标记", self.overlay, bg=GRAY)
+        self.tabs = []
+        seg = frame(tabs, "left", "none", BG, True)
+        for i, s in enumerate(["  原始  ", " 稳定后 ", "  划线  ", "  并排  "]):
+            self.tabs.append(
+                btn(seg, s, lambda i=i: self.show(i), bg=ACC if i == 2 else GRAY)
+            )
+        play = frame(mid, "bottom", bg=BG, pady=3)
+        self.tc = label(play, "00:00.00 / 00:00.00", color=FG, size=9)
+        self.audio_btn = btn(play, "♫  有声", self.toggle_audio, "right", BG)
+        buttons = frame(play, "left", "none", BG, True)
+        btn(buttons, "|◀", lambda: self.goto(0), bg=BG)
+        btn(buttons, "◀", lambda: self.step(-1), bg=BG)
+        self.pb = btn(buttons, " ▶ ", self.toggle, bg=GRAY)
+        btn(buttons, "▶|", lambda: self.step(1), bg=BG)
+        btn(buttons, "↺", lambda: self.request(True, 0) if self.path else None, bg=BG)
         self.can = tk.Canvas(mid, bg="#0c0e12", highlightthickness=0)
         self.can.pack(fill="both", expand=True)
         self.can.bind("<Configure>", lambda _: self.draw())
@@ -260,6 +320,8 @@ class App:
         if self.path:
             self.cap.release()
         self.stop()
+        if self.media:
+            self.media.close()
         self.r.destroy()
 
     def note(self, s):
@@ -293,12 +355,6 @@ class App:
 
     def poll(self):
         self.r.after(75, self.poll)
-        if hasattr(self, "pending"):
-            p, a = self.pending
-            del self.pending
-            if self.path == p:
-                self.frames = a
-                self.drawtime()
         while not self.jobs.empty():
             fn, x = self.jobs.get()
             if fn == "p":
@@ -337,106 +393,30 @@ class App:
             mb.showerror("无法导入", str(ex))
             return
         if self.path:
+            self.stop()
             self.cap.release()
         self.cut = None
         self.path = path
         self.cap = cv.VideoCapture(path)
         self.i = 0
-        if path not in self.paths:
-            self.paths.append(path)
-            self.files.insert("end", Path(path).name)
-        self.files.selection_clear(0, "end")
-        self.files.selection_set(self.paths.index(path))
+        _, self.f = self.cap.read()
+        self.media_init()
         self.info.config(
             text=f"{self.W} × {self.H}    {self.fps:.3f} fps    {self.n} 帧"
         )
         self.frames = []
         self.photo = None
         self.stop()
-        self.cap.set(1, 0)
-        _, self.f = self.cap.read()
         self.clear()
+        self.show(3 if self.H > self.W else 2)
         self.note("选择自动防抖、首帧选点或 AI 框选")
 
-        frame_count = self.n
-
-        def thumbs():
-            cap = cv.VideoCapture(path)
-            a = []
-            try:
-                for i in np.linspace(0, frame_count - 1, 14).astype(int):
-                    if path != self.path:
-                        return
-                    cap.set(1, int(i))
-                    ok, f = cap.read()
-                    if ok:
-                        a.append(cv.resize(f, (96, 48)))
-                if path == self.path:
-                    self.pending = (path, a)
-            finally:
-                cap.release()
-
-        threading.Thread(target=thumbs, daemon=False).start()
         return True
 
-    def switch(self, _):
-        ids = self.files.curselection()
-        if ids and self.paths[ids[0]] != self.path:
-            self.load(self.paths[ids[0]])
-
-    def stop(self):
-        if self.timer is not None:
-            self.r.after_cancel(self.timer)
-            self.timer = None
-        self.playing = False
-        self.pb.config(text=" ▶ ")
-
-    def goto(self, i):
-        self.stop()
-        self.read(i)
-
-    def read(self, i):
-        if not self.path:
-            return
-        i = int(np.clip(i, 0, self.n - 1))
-        if self.i != i:
-            if self.i + 1 != i:
-                self.cap.set(1, i)
-            ok, f = self.cap.read()
-            if not ok:
-                return
-            self.f = f
-            self.i = i
+    def overlay(self):
+        self.hud = not self.hud
+        self.hudbtn.config(fg=FG if self.hud else DIM)
         self.draw()
-        self.playhead()
-
-    def toggle(self):
-        if not self.path or self.busy:
-            return
-        if self.playing:
-            self.stop()
-            return
-        if self.i == self.n - 1:
-            self.read(0)
-        self.playing = True
-        self.pb.config(text=" Ⅱ ")
-        self.tick()
-
-    def tick(self):
-        if not self.playing:
-            return
-        if self.i >= self.n - 1:
-            self.stop()
-            return
-        t = time.monotonic()
-        old = self.i
-        self.read(self.i + 1)
-        if old == self.i:
-            self.stop()
-            return
-        self.timer = self.r.after(
-            max(1, int(1000 / self.fps - (time.monotonic() - t) * 1000)), self.tick
-        )
 
     def choose(self, i):
         if self.busy:
@@ -448,7 +428,7 @@ class App:
         self.v["lock"].set(i > 0)
         if i == 4:
             for k, v in dict(
-                rotate=False, scale=False, crop=True, strength=100, zoom=145
+                rotate=True, scale=True, crop=True, strength=100, zoom=138, smooth=70
             ).items():
                 self.v[k].set(v)
                 if k in self.labels:
@@ -478,8 +458,10 @@ class App:
         self.invalidate()
 
     def invalidate(self):
+        self.live = None
         self.keys = {}
         self.rows = self.ms = None
+        self.tracking_info.config(text="")
         self.crop.config(text="")
         self.conf.config(text="")
         s = "\n".join(
@@ -587,26 +569,44 @@ class App:
                 font=("Microsoft YaHei UI", 13),
             )
             return
-        k = min(W / self.W, H / self.H)
+        pair = self.view == 3 and self.ms is not None
+        k = min((W - 10) / 2 / self.W if pair else W / self.W, H / self.H)
         w, h = max(1, int(self.W * k)), max(1, int(self.H * k))
         x, y = (W - w) // 2, (H - h) // 2
+        if pair:
+            x = (W + 8) // 2
         self.bounds = x, y, w, h
         f = cv.resize(self.f, (w, h))
+        if pair:
+            self.leftimg = tk.PhotoImage(
+                data=cv.imencode(".ppm", f)[1].tobytes(), format="PPM"
+            )
+            c.create_image(x - w - 8, y, anchor="nw", image=self.leftimg)
+        if self.ms is None and self.live is not None and self.view != 0:
+            f = cv.resize(self.live, (w, h))
         idx = self.i
         if self.ms is not None:
             idx = min(idx, len(self.ms) - 1)
             score = self.rows[idx, 4]
             self.conf.config(
-                text=f"跟踪质量  {score:.0%}", fg=GREEN if score > 0.35 else "#ff9169"
+                text=f"质量  {score:.0%}", fg=GREEN if score > 0.35 else "#ff9169"
             )
             if self.view:
-                after = e.warp(f, self.ms[idx], self.size)
+                after = (
+                    cv.resize(self.live, (w, h))
+                    if self.live is not None
+                    else e.warp(f, self.ms[idx], self.size)
+                )
                 j = int(self.split * w) if self.view == 2 else 0
                 f[:, j:] = after[:, j:]
         self.photo = tk.PhotoImage(
             data=cv.imencode(".ppm", f)[1].tobytes(), format="PPM"
         )
         c.create_image(x, y, anchor="nw", image=self.photo)
+        if pair:
+            for i, (xx, txt) in enumerate([(x - w - 8, "原始"), (x, "稳定后")]):
+                c.create_rectangle(xx + 8, y + 8, xx + 75, y + 33, fill=BG, outline="")
+                c.create_text(xx + 41, y + 20, text=txt, fill=GREEN if i else FG)
         if self.ms is not None and self.view == 2:
             c.create_line(x + j, y, x + j, y + h, fill="white", width=2)
             c.create_oval(
@@ -623,7 +623,7 @@ class App:
                     pos - 30, y + 8, pos + 30, y + 33, fill=BG, outline=""
                 )
                 c.create_text(pos, y + 20, text=s, fill=FG)
-        if self.i == 0 and self.view != 1:
+        if self.hud and self.i == 0 and (self.view == 0 or self.ms is None):
             for a, b in self.points:
                 self.cross(x + w * a, y + h * b)
             if self.box:
@@ -636,7 +636,7 @@ class App:
                     outline=GREEN,
                     width=2,
                 )
-        if self.rows is not None and not self.mode == 0:
+        if self.hud and self.rows is not None and self.mode != 0:
             trail = self.adjusted[max(0, idx - 30) : idx + 1, :2] / self.size * [w, h]
             if self.view:
                 trail = cv.transform(
@@ -646,78 +646,25 @@ class App:
             if len(trail) > 1:
                 c.create_line(*trail.flatten(), fill=GREEN, width=2)
             self.cross(*trail[-1])
-        t = self.i / self.fps
-        self.tc.config(
-            text=f"{int(t // 3600):02}:{int(t // 60 % 60):02}:{t % 60:06.3f}"
-        )
+            if self.box:
+                cx, cy = trail[-1]
+                z = np.linalg.norm(self.ms[idx, 0, :2]) if self.view else 1
+                dx, dy = self.box[2] * w * z / 2, self.box[3] * h * z / 2
+                for a in (-1, 1):
+                    for b in (-1, 1):
+                        X, Y = cx + a * dx, cy + b * dy
+                        c.create_line(
+                            X - a * 14, Y, X, Y, X, Y - b * 14, width=3, fill=GREEN
+                        )
+        from studio import stamp
+
+        self.tc.config(text=stamp(self.render_at) + " / " + stamp(self.dst[-1]))
 
     def cross(self, x, y):
         c = self.can
         c.create_oval(x - 9, y - 9, x + 9, y + 9, outline=GREEN, width=2)
         c.create_line(x - 6, y, x + 6, y, fill="white", width=2)
         c.create_line(x, y - 6, x, y + 6, fill="white", width=2)
-
-    def seek(self, event):
-        if self.path:
-            self.goto(
-                round(
-                    (event.x - 108)
-                    / max(1, self.timeline.winfo_width() - 116)
-                    * (self.n - 1)
-                )
-            )
-
-    def playhead(self):
-        if not self.path:
-            return
-        c = self.timeline
-        c.delete("head")
-        x = 108 + (c.winfo_width() - 116) * self.i / max(1, self.n - 1)
-        c.create_line(x, 4, x, 140, fill="#ac98ff", width=2, tags="head")
-        c.create_polygon(x - 6, 3, x + 6, 3, x, 15, fill="#ac98ff", tags="head")
-
-    def drawtime(self):
-        c = self.timeline
-        c.delete("all")
-        w = c.winfo_width() - 116
-        if w < 2:
-            return
-        for y, s in [(50, "▣   视频轨道"), (108, "∿   运动轨迹")]:
-            c.create_text(50, y, text=s, fill=FG)
-            c.create_rectangle(108, y - 23, w + 108, y + 23, fill=BG, outline=GRAY)
-        if not self.path:
-            return
-        for j in range(10):
-            t = self.n / self.fps * j / 10
-            xx = 108 + w * j / 10
-            c.create_text(
-                xx + 24, 13, text=f"{int(t // 60):02}:{int(t % 60):02}", fill=DIM
-            )
-        if self.frames:
-            img = cv.resize(np.hstack(self.frames), (w, 46))
-            self.strip = tk.PhotoImage(
-                data=cv.imencode(".ppm", img)[1].tobytes(), format="PPM"
-            )
-            c.create_image(108, 27, anchor="nw", image=self.strip)
-        if self.rows is not None and len(self.rows) > 1:
-            ids = np.linspace(0, len(self.rows) - 1, min(w, len(self.rows))).astype(int)
-            for k, col in [(0, GREEN), (1, "#aa99ff")]:
-                a = self.adjusted[ids, k]
-                ys = 108 - (a - np.median(a)) * 21 / max(
-                    1, np.max(abs(a - np.median(a)))
-                )
-                c.create_line(
-                    *np.c_[np.linspace(108, w + 108, len(a)), ys].flatten(),
-                    fill=col,
-                    width=1.4,
-                )
-            for key in self.keys:
-                x = 108 + key * w / (len(self.rows) - 1)
-                c.create_polygon(x - 5, 107, x, 100, x + 5, 107, x, 114, fill="#ffcb69")
-            for j in np.flatnonzero(self.rows[ids, 4] < 0.35):
-                x = 108 + j * w / len(ids)
-                c.create_line(x, 83, x, 89, fill="#ff7a60")
-        self.playhead()
 
     def analyze(self):
         if self.busy:
@@ -737,7 +684,7 @@ class App:
             self.keys = {}
             self.rows, self.size = res
             self.update()
-            self.show(2)
+            self.show(3 if self.H > self.W else 2)
             self.drawtime()
             self.note(
                 f"分析完成  ·  低质量帧 {sum(self.rows[:, 4] < 0.35)}  ·  拖动白线对比"
@@ -753,7 +700,11 @@ class App:
     def update(self):
         if self.rows is None:
             return
+        self.live = None
         self.adjusted = self.rows.copy()
+        self.tracking_info.config(
+            text=f"分析帧数     {len(self.rows):,}\n平均质量     {np.mean(self.rows[:, 4]):.1%}\n手动修正     {len(self.keys)} 帧"
+        )
         if self.keys:
             ids = sorted(self.keys)
             delta = (
@@ -772,7 +723,50 @@ class App:
             **{k: v.get() for k, v in self.v.items()},
         )
         self.crop.config(text=f"实际放大  {z:.1%}")
+        if self.playing:
+            self.request(True)
         self.draw()
+
+    def export_timeline(self):
+        if not self.path or self.busy:
+            return
+        self.stop()
+        out = fd.asksaveasfilename(
+            defaultextension=".mp4",
+            initialfile=Path(self.path).stem + "_60fps.mp4",
+            filetypes=[("MP4", "*.mp4")],
+        )
+        if not out:
+            return
+        import copy
+
+        d = copy.deepcopy(self.cut)
+        ms = self.ms if self.ms is not None else np.eye(3)[None, :2]
+        size = self.size if self.ms is not None else [self.W, self.H]
+        report = {}
+        self.note("按时间轴导出 60 fps…")
+        self.job(
+            lambda p: retime.render(
+                self.path,
+                out,
+                ms,
+                size,
+                d["start"],
+                d["end"],
+                d["speeds"],
+                p,
+                0 if d.get("full") else 1920,
+                d.get("sound", True),
+                d.get("neural", False),
+                d.get("music", ""),
+                report,
+                method=d.get("method"),
+            ),
+            lambda result: mb.showinfo(
+                "导出完成",
+                f"{out}\n{result[0]} 帧 · {d.get('method')} · RIFE {report.get('neural', 0)} 帧 {report.get('reason', '')}",
+            ),
+        )
 
     def render(self):
         if self.busy:
@@ -812,6 +806,7 @@ class App:
                 size=getattr(self, "size", None),
             )
             Path(path).write_text(json.dumps(data), encoding="utf8")
+            self.saved[self.path] = path
             self.note("项目已保存")
 
     def open_project(self, path=None):
@@ -826,7 +821,13 @@ class App:
                 raise ValueError("原视频不存在")
             if not self.load(d["path"]):
                 return
-            self.cut = d.get("cut")
+            self.saved[self.path] = path
+            if d.get("cut"):
+                self.cut = d["cut"]
+                self.cut.setdefault("start", 0)
+                self.cut.setdefault("end", self.n / self.fps)
+                self.cut.setdefault("speeds", [1.0] * 5)
+            self.clock_update()
             self.choose(d["mode"])
             self.points = d["points"]
             self.box = d["box"]
@@ -840,7 +841,10 @@ class App:
                 self.size = d["size"]
                 self.update()
                 self.drawtime()
-            self.note("已打开项目")
+            self.show(3 if self.H > self.W else 2)
+            if self.cut["start"] > 0:
+                self.request(False, 0)
+            self.note("项目已打开  ·  空格播放，拖动曲线节点，点击波形设置高光")
         except Exception as ex:
             mb.showerror("项目错误", str(ex))
 
@@ -1165,6 +1169,8 @@ class App:
                 full=full.get(),
                 reason=message.cget("text"),
             )
+            self.cut["method"] = "RIFE" if neural.get() else "光流"
+            self.retime_now()
             if render:
                 out = fd.asksaveasfilename(
                     parent=w,
@@ -1207,7 +1213,7 @@ class App:
                     ),
                 )
             else:
-                self.note("曲线已保存到当前项目，导出变速请使用轻剪辑窗口")
+                self.note("曲线已更新，空格预览或点击导出视频")
             w.destroy()
 
         btn(row, "导出 60 fps", lambda: apply(True), "right", ACC)
@@ -1306,9 +1312,9 @@ if __name__ == "__main__":
     root = tk.Tk()
     app = App(root)
     root.update_idletasks()
-    if len(sys.argv) > 1:
-        if sys.argv[1].lower().endswith(".aps"):
-            app.open_project(sys.argv[1])
+    for path in sys.argv[1:]:
+        if path.lower().endswith(".aps"):
+            app.open_project(path)
         else:
-            app.load(sys.argv[1])
+            app.load(path)
     root.mainloop()

@@ -1,0 +1,700 @@
+"""Direct manipulation timeline, transport and live audio/video preview."""
+
+import os, time, threading, tkinter as tk
+from tkinter import filedialog as fd, messagebox as mb
+from pathlib import Path
+import numpy as np
+import cv2 as cv
+import preview, rhythm, retime
+
+BG = "#141519"
+PANEL = "#1d1e23"
+GRAY = "#303138"
+FG = "#f1f2f6"
+DIM = "#a8acbc"
+ACC = "#7765df"
+GREEN = "#4de6ad"
+
+
+def button(p, s, fn, side="left", bg=PANEL):
+    b = tk.Button(
+        p,
+        text=s,
+        command=fn,
+        bg=bg,
+        fg=FG,
+        activebackground=ACC,
+        activeforeground=FG,
+        font=("Microsoft YaHei UI", 9),
+        bd=0,
+        padx=9,
+        pady=4,
+        cursor="hand2",
+    )
+    b.pack(side=side, padx=2, pady=3)
+    return b
+
+
+def photo(bgr):
+    return tk.PhotoImage(data=cv.imencode(".ppm", bgr)[1].tobytes(), format="PPM")
+
+
+def stamp(seconds):
+    return f"{int(seconds // 60):02}:{seconds % 60:05.2f}"
+
+
+class Studio:
+    def slider(self, parent, var, low, high, label):
+        bar = tk.Canvas(
+            parent, height=24, width=96, bg=PANEL, highlightthickness=0, cursor="hand2"
+        )
+        bar.pack(fill="x", expand=True, padx=3)
+
+        def redraw(*_):
+            w = max(12, bar.winfo_width())
+            x = 6 + (w - 12) * (var.get() - low) / (high - low)
+            bar.delete("all")
+            bar.create_line(6, 12, w - 6, 12, fill="#41424b", width=4, capstyle="round")
+            bar.create_line(6, 12, x, 12, fill="#9987ff", width=4, capstyle="round")
+            bar.create_oval(x - 5, 7, x + 5, 17, fill="white", outline="#e1d9ff")
+            label.config(text=f"{var.get()}%")
+
+        def slide(ev):
+            var.set(
+                round(
+                    low
+                    + (high - low)
+                    * np.clip((ev.x - 6) / max(1, bar.winfo_width() - 12), 0, 1)
+                )
+            )
+            self.update()
+
+        var.trace_add("write", redraw)
+        bar.bind("<Configure>", redraw)
+        for k in ("<Button-1>", "<B1-Motion>"):
+            bar.bind(k, slide)
+
+    def timeline_init(self, r):
+        self.media = None
+        self.live = None
+        self.render_at = 0
+        self.seq = None
+        self.frame_seen = -1
+        self.sound_enabled = True
+        self.marks = []
+        self.handle = None
+        self.resume = False
+        self.thumbs = {}
+        self.preview_calls = 0
+        self.hud = True
+        self.fullstrip = None
+        self.timeline = tk.Canvas(
+            r, bg="#1c1d22", height=202, highlightthickness=0, cursor="crosshair"
+        )
+        self.timeline.pack(side="bottom", fill="x", pady=(0, 1))
+        self.timeline.bind("<Configure>", lambda _: self.drawtime())
+        self.timeline.bind("<Button-1>", self.down)
+        self.timeline.bind("<B1-Motion>", self.scrub)
+        self.timeline.bind("<ButtonRelease-1>", self.up)
+        self.timeline.bind("<Button-3>", self.reset_lane)
+        top = tk.Frame(r, bg=PANEL, padx=8)
+        top.pack(side="bottom", fill="x", pady=(2, 0))
+        button(top, "设入点  [", lambda: self.trim(True))
+        button(top, "设出点  ]", lambda: self.trim(False))
+        button(top, "全片", lambda: self.trim(None))
+        button(top, "↶  常速", self.reset_speed)
+        button(top, "♫  配乐", self.music)
+        button(top, "120 BPM", lambda: self.set_music(rhythm.DEMO))
+        button(top, "原声", lambda: self.set_music(""))
+        button(top, "◆  一键卡点", self.align, bg="#393354")
+        self.method_buttons = {}
+        for name in ["RIFE", "光流", "采样"]:
+            self.method_buttons[name] = button(
+                top, name, lambda n=name: self.change_method(n), "right", GRAY
+            )
+        tk.Label(top, text="60 fps 补帧", bg=PANEL, fg=DIM, font=("Segoe UI", 9)).pack(
+            side="right", padx=6
+        )
+        self.dur_label = tk.Label(
+            top, text="", bg=PANEL, fg=GREEN, font=("Consolas", 10)
+        )
+        self.dur_label.pack(side="right", padx=6)
+        r.bind("[", lambda _: self.trim(True))
+        r.bind("]", lambda _: self.trim(False))
+        r.after(15, self.pump)
+
+    def library(self, left):
+        self.shelf = tk.Canvas(
+            left, bg=PANEL, height=170, highlightthickness=0, cursor="hand2"
+        )
+        self.shelf.pack(fill="x", pady=5)
+        self.shelf.bind("<Button-1>", self.pick)
+        self.shelf.bind(
+            "<MouseWheel>",
+            lambda e: self.shelf.yview_scroll(-1 if e.delta > 0 else 1, "units"),
+        )
+
+    def pick(self, ev):
+        idx = int(self.shelf.canvasy(ev.y) // 80)
+        if 0 <= idx < len(self.paths) and self.paths[idx] != self.path:
+            p = self.paths[idx]
+            if p in self.saved:
+                self.open_project(self.saved[p])
+            else:
+                self.load(p)
+
+    def refresh_library(self):
+        c = self.shelf
+        c.delete("all")
+        c.config(scrollregion=(0, 0, 210, max(170, len(self.paths) * 80)))
+        for j, p in enumerate(self.paths):
+            y = 80 * j
+            thumb, wh, dt = self.thumbs[p]
+            active = p == self.path
+            c.create_rectangle(
+                2,
+                y + 1,
+                209,
+                y + 76,
+                fill="#2c2b40" if active else BG,
+                outline="#998aff" if active else GRAY,
+            )
+            c.create_image(40, y + 39, image=thumb)
+            name = Path(p).name
+            if len(name) > 15:
+                name = name[:8] + "…" + name[-5:]
+            for offset, txt, col in [(16, name, FG), (39, wh, DIM), (59, dt, DIM)]:
+                c.create_text(
+                    82,
+                    y + offset,
+                    text=txt,
+                    fill=col,
+                    anchor="w",
+                    font=("Microsoft YaHei UI", 9 if offset == 16 else 8),
+                )
+        if self.paths:
+            self.shelf.yview_moveto(self.paths.index(self.path) / len(self.paths))
+
+    def media_init(self):
+        if self.media:
+            self.media.close()
+        self.live = None
+        self.fullstrip = None
+        self.render_at = 0
+        self.media = preview.Preview(self.path, self.n, self.fps, self.W, self.H)
+        self.cut = dict(
+            start=0,
+            end=self.n / self.fps,
+            speeds=[1.0] * 5,
+            hero=self.n / self.fps / 2,
+            music="",
+            method="光流",
+            neural=False,
+            sound=True,
+            full=False,
+        )
+        self.clock_update()
+        if self.path not in self.paths:
+            self.paths.append(self.path)
+        card = np.zeros((64, 68, 3), np.uint8) + 16
+        k = min(68 / self.W, 64 / self.H)
+        w = max(1, round(self.W * k))
+        h = max(1, round(self.H * k))
+        card[(64 - h) // 2 : (64 - h) // 2 + h, (68 - w) // 2 : (68 - w) // 2 + w] = (
+            cv.resize(self.f, (w, h), interpolation=cv.INTER_AREA)
+        )
+        self.thumbs[self.path] = (
+            photo(card),
+            f"{self.W} × {self.H}",
+            f"{stamp(self.n / self.fps)}  ·  {self.fps:.0f} fps",
+        )
+        self.refresh_library()
+        self.wave_id = None
+        self.last_buffer = -1
+        self.was_ready = False
+
+    def clock_update(self):
+        if not self.cut:
+            return
+        d = self.cut
+        d.setdefault("method", "RIFE" if d.get("neural") else "光流")
+        d.setdefault("hero", (d["start"] + d["end"]) / 2)
+        self.dst, self.src = retime.clock(d["start"], d["end"], d["speeds"])
+        self.dur_label.config(text="输出  " + stamp(self.dst[-1]))
+        for name, b in self.method_buttons.items():
+            b.config(bg=ACC if name == d["method"] else GRAY)
+        key = d.get("music") or self.path
+        self.media.request_audio(key)
+        self.render_at = float(np.interp(self.i / self.fps, self.src, self.dst))
+
+    def method(self):
+        return self.cut.get("method", "光流")
+
+    def change_method(self, method):
+        if not self.path:
+            return
+        self.cut.update(method=method, neural=method == "RIFE")
+        self.retime_now()
+        self.note(
+            {
+                "采样": "最近邻取帧 · 不合成中间帧",
+                "光流": "双向 DIS 光流 · 实时预览",
+                "RIFE": "RIFE · 预览使用小尺寸神经推理，导出使用高精度运动场",
+            }[method]
+        )
+
+    def trim(self, left):
+        if not self.path:
+            return
+        d = self.cut
+        gap = 1 / self.fps
+        if left is None:
+            d.update(start=0, end=self.n / self.fps)
+        elif left:
+            d["start"] = max(0, min(d["end"] - gap, self.i / self.fps))
+        else:
+            d["end"] = min(
+                self.n / self.fps, max(d["start"] + gap, (self.i + 1) / self.fps)
+            )
+        if not d["start"] < d["hero"] < d["end"]:
+            d["hero"] = (d["start"] + d["end"]) / 2
+        self.retime_now()
+
+    def reset_speed(self):
+        if not self.path:
+            return
+        self.cut["speeds"] = [1.0] * 5
+        self.retime_now()
+
+    def retime_now(self):
+        self.clock_update()
+        self.drawtime()
+        if self.playing:
+            self.request(True)
+        elif not self.busy:
+            self.request(False)
+
+    def music(self):
+        if not self.path:
+            return
+        path = fd.askopenfilename(
+            filetypes=[("配乐", "*.mp3 *.wav *.flac *.m4a *.aac")]
+        )
+        if path:
+            self.set_music(path)
+
+    def set_music(self, path):
+        if not self.path:
+            return
+        self.cut.update(music=path, sound=not bool(path))
+        self.media.request_audio(path)
+        self.retime_now()
+        self.note(
+            "鼓点来自配乐，点击波形标记高光，再点一键卡点"
+            if path
+            else "原片音轨 · 跟随变速"
+        )
+
+    def align(self):
+        if not self.path:
+            return
+        d = self.cut
+        if not d.get("music"):
+            self.set_music(rhythm.DEMO)
+        beats = self.getbeats()
+        if not len(beats):
+            self.note("正在读取配乐或未检测到清晰鼓点")
+            return
+        if not d["start"] < d["hero"] < d["end"]:
+            d["hero"] = (d["start"] + d["end"]) / 2
+        v, t, g = rhythm.align(d["start"], d["end"], d["hero"], d["speeds"], beats)
+        d["speeds"] = v
+        self.retime_now()
+        self.note(
+            f"高光落在 {t[0]:.3f} 秒  ·  鼓点偏差 {abs(t[0] - g[0]) * 1000:.0f} ms"
+        )
+
+    def getbeats(self):
+        path = self.cut.get("music")
+        if path == rhythm.DEMO:
+            return rhythm.detect(path, self.dst[-1] + 1)
+        return self.media.beats.get(path, [])
+
+    def toggle_audio(self):
+        self.sound_enabled = not self.sound_enabled
+        self.audio_btn.config(text="♫  有声" if self.sound_enabled else "♫  静音")
+        if self.playing:
+            self.request(True)
+
+    def request(self, playing, at=None):
+        if not self.path or self.busy:
+            return
+        if at is not None:
+            self.render_at = at
+        d = self.cut
+        self.playing = playing
+        self.pb.config(text=" Ⅱ " if playing else " ▶ ")
+        self.media.submit(
+            self.dst,
+            self.src,
+            self.render_at,
+            self.method(),
+            self.ms,
+            getattr(self, "size", None),
+            d.get("music") if self.sound_enabled else "",
+            d.get("sound", True) and self.sound_enabled,
+            playing,
+        )
+        self.seq = self.media.generation
+        self.frame_seen = -1
+        self.live = None
+        if playing:
+            self.note("缓冲预览…")
+
+    def toggle(self):
+        if not self.path or self.busy:
+            return
+        if self.playing:
+            self.stop()
+            return
+        if self.render_at >= self.dst[-1] - 1 / 60:
+            self.render_at = 0
+        self.request(True)
+
+    def stop(self):
+        if self.media:
+            self.media.stop()
+        self.seq = None
+        self.playing = False
+        self.pb.config(text=" ▶ ")
+
+    def goto(self, i):
+        if not self.path:
+            return
+        self.stop()
+        i = max(0, min(self.n - 1, int(i)))
+        self.render_at = float(np.interp(i / self.fps, self.src, self.dst))
+        if i < len(self.media.frames):
+            self.f = cv.imdecode(self.media.frames[i], cv.IMREAD_COLOR)
+            self.i = i
+            self.live = None
+            self.draw()
+            self.playhead()
+        elif self.i == i:
+            self.live = None
+            self.draw()
+            self.playhead()
+        elif self.cut["start"] <= i / self.fps < self.cut["end"]:
+            self.request(False)
+        else:
+            self.cap.set(1, i)
+            ok, f = self.cap.read()
+            if ok:
+                self.f = f
+                self.i = i
+                self.live = None
+                self.draw()
+                self.playhead()
+
+    def step(self, direction):
+        if not self.path:
+            return
+        self.request(
+            False,
+            np.clip((round(self.render_at * 60) + direction) / 60, 0, self.dst[-1]),
+        )
+
+    def pump(self):
+        self.r.after(7 if self.playing or self.seq is not None else 45, self.pump)
+        m = self.media
+        if not m:
+            return
+        while not m.errors.empty():
+            msg = m.errors.get()
+            if msg.startswith("预览失败"):
+                self.stop()
+            self.note(msg)
+        if not self.cut:
+            return
+        key = self.cut.get("music") or self.path
+        state = (key, len(m.peaks.get(key, ())), len(m.beats.get(key, ())))
+        if state != self.wave_id:
+            self.wave_id = state
+            self.drawtime()
+        percent = int(len(m.frames) * 100 / m.n)
+        if (not self.was_ready and m.ready) or percent >= self.last_buffer + 12:
+            self.was_ready = m.ready
+            self.last_buffer = percent
+            if m.frames:
+                self.frames = [
+                    cv.resize(
+                        cv.imdecode(m.frames[k], 1),
+                        (max(6, min(200, round(42 * self.W / self.H))), 42),
+                    )
+                    for k in np.linspace(
+                        0, len(m.frames) - 1, min(100, len(m.frames))
+                    ).astype(int)
+                ]
+                self.fullstrip = None
+                self.drawtime()
+            self.cache_label.config(
+                text=f"代理 {percent}%"
+                if not m.ready
+                else "代理就绪"
+                if percent == 100
+                else "分段预览"
+            )
+        item = m.latest
+        if item and item[0] == self.seq and self.frame_seen != item[1]:
+            _, frame, i, raw, after, af = item
+            if self.playing and m.t0 is None:
+                audio = preview.start_sound(af)
+                m.t0 = time.perf_counter()
+                self.note(
+                    "实时预览   ·   "
+                    + m.method
+                    + ("   ·   音频同步" if audio else "   ·   静音")
+                )
+            self.frame_seen = frame
+            self.render_at = frame / 60
+            self.f = raw
+            self.live = after
+            self.i = i
+            self.draw()
+            self.playhead()
+            if self.playing:
+                self.preview_calls += 1
+                m.metrics.append((time.perf_counter(), frame))
+            else:
+                self.seq = None
+        if self.playing and m.t0 and time.perf_counter() - m.t0 + m.offset >= m.total:
+            self.stop()
+            self.render_at = m.total
+            self.note("播放完成")
+            self.playhead()
+
+    def playhead(self):
+        c = self.timeline
+        c.delete("head")
+        if not self.path or not hasattr(self, "lane"):
+            return
+        x = self.xat(self.i / self.fps)
+        c.create_line(x, 10, x, 204, fill="#ac98ff", width=2, tags="head")
+        c.create_polygon(
+            x - 6, 1, x + 6, 1, x + 6, 10, x, 17, x - 6, 10, fill="#a58aff", tags="head"
+        )
+        self.tc.config(text=stamp(self.render_at) + " / " + stamp(self.dst[-1]))
+
+    def xat(self, t):
+        return self.lane[0] + self.lane[1] * t * self.fps / self.n
+
+    def sec(self, x):
+        return float(
+            np.clip((x - self.lane[0]) / self.lane[1], 0, 1) * self.n / self.fps
+        )
+
+    def drawtime(self):
+        c = self.timeline
+        c.delete("all")
+        W = c.winfo_width()
+        if W < 240:
+            return
+        left = 122
+        w = W - left - 17
+        self.lane = left, w
+
+        def txt(x, y, s, col=DIM, font="Microsoft YaHei UI", a="w", size=9):
+            c.create_text(x, y, text=s, fill=col, font=(font, size), anchor=a)
+
+        for y, h, s, col in [
+            (26, 46, "▣    视频轨道", FG),
+            (76, 38, "♫    音频卡点", GREEN),
+            (118, 53, "∿    曲线变速", "#bcafff"),
+            (175, 25, "◎    运动轨迹", DIM),
+        ]:
+            c.create_rectangle(left, y, left + w, y + h, fill="#101217", outline=GRAY)
+            txt(12, y + h / 2, s, col)
+        if not self.path or not self.cut:
+            return
+        d = self.cut
+        a, b = d["start"], d["end"]
+        x1 = self.xat(a)
+        x2 = self.xat(b)
+        for j in range(101):
+            x = left + w * j / 100
+            c.create_line(
+                x, 22, x, 15 if not j % 5 else 19, fill="#767984" if not j % 5 else GRAY
+            )
+            if not j % 10:
+                txt(
+                    x,
+                    8,
+                    stamp(self.n / self.fps * j / 100),
+                    FG,
+                    "Consolas",
+                    "e" if j == 100 else "center",
+                    8,
+                )
+        if self.frames:
+            if self.fullstrip is None or self.fullstrip.width() != w:
+                n = max(1, round(w / self.frames[0].shape[1]))
+                strip = np.hstack(
+                    [
+                        self.frames[i]
+                        for i in np.linspace(0, len(self.frames) - 1, n)
+                        .round()
+                        .astype(int)
+                    ]
+                )
+                self.fullstrip = photo(cv.resize(strip, (w, 42)))
+            c.create_image(left, 28, anchor="nw", image=self.fullstrip)
+        for l, r in ((left, x1), (x2, left + w)):
+            if r > l + 1:
+                c.create_rectangle(
+                    l, 26, r, 72, fill="#101016", outline="", stipple="gray50"
+                )
+        c.create_rectangle(x1, 26, x2, 72, outline="#aa96ff", width=2)
+        for x in (x1, x2):
+            c.create_rectangle(x - 3, 26, x + 3, 72, fill=ACC, outline="")
+            c.create_line(x, 39, x, 59, fill="white")
+        music = d.get("music")
+        peak = self.media.peaks.get(music or self.path)
+        if peak is not None and len(peak):
+            xs = np.arange(x1, x2, 2)
+            st = np.linspace(a, b, len(xs))
+            tt = np.interp(st, self.src, self.dst) if music else st
+            ids = (tt * 100).astype(int)
+            if music == rhythm.DEMO:
+                ids %= len(peak)
+            vals = (
+                np.where(ids < len(peak), peak[np.minimum(ids, len(peak) - 1)], 0) * 16
+            )
+            if len(xs) > 2:
+                c.create_polygon(
+                    *np.c_[
+                        np.r_[xs, xs[::-1]], np.r_[95 - vals, 95 + vals[::-1]]
+                    ].flatten(),
+                    fill="#41cb98",
+                    outline="",
+                )
+        for t in self.getbeats():
+            if t > self.dst[-1]:
+                break
+            x = self.xat(np.interp(t, self.dst, self.src))
+            c.create_line(x, 77, x, 169, fill="#7560bf", dash=(3, 3))
+            c.create_polygon(x - 3, 77, x + 3, 77, x, 83, fill="#b19bff")
+        hx = self.xat(d.get("hero", (a + b) / 2))
+        c.create_line(hx, 73, hx, 172, fill="#ffbe62", width=2)
+        c.create_polygon(hx, 77, hx + 6, 84, hx, 91, hx - 6, 84, fill="#ffbe62")
+        t = np.linspace(0, 1, 180)
+
+        def y(v):
+            return 165 - 26 * (v - 0.5)
+
+        c.create_line(x1, y(1), x2, y(1), fill="#3b3d49", dash=(4, 4))
+        c.create_line(
+            *np.c_[x1 + t * (x2 - x1), y(retime.speed_at(t, d["speeds"]))].flatten(),
+            fill="#b59aff",
+            width=2,
+            smooth=True,
+        )
+        self.nodes = []
+        for i, v in enumerate(d["speeds"]):
+            x = x1 + i * (x2 - x1) / 4
+            h = y(v)
+            self.nodes.append((x, h))
+            c.create_oval(
+                x - 5, h - 5, x + 5, h + 5, outline="#eeeaff", fill=ACC, width=1.5
+            )
+            txt(
+                x + 10 if i != 4 else x - 10,
+                h - 9 if h > 140 else h + 10,
+                f"{v:.2f}×",
+                FG,
+                "Consolas",
+                "w" if i != 4 else "e",
+                8,
+            )
+        if self.rows is not None and len(self.rows) > 1:
+            ids = np.linspace(0, len(self.rows) - 1, min(w, len(self.rows))).astype(int)
+            for j, col in enumerate((GREEN, "#8c88f6")):
+                val = self.adjusted[ids, j]
+                val = val - val.mean()
+                c.create_line(
+                    *np.c_[
+                        np.linspace(left, left + w, len(val)),
+                        187 - val * 10 / max(1, np.max(abs(val))),
+                    ].flatten(),
+                    fill=col,
+                )
+            for k in self.keys:
+                x = self.xat(k / self.fps)
+                c.create_polygon(x, 181, x + 5, 187, x, 193, x - 5, 187, fill="#ffcb69")
+            for x in np.flatnonzero(self.rows[ids, 4] < 0.35) * w / len(ids) + left:
+                c.create_line(x, 175, x, 179, fill="#ff8060")
+        self.playhead()
+
+    def down(self, ev):
+        if not self.path or self.busy:
+            return
+        self.resume = self.playing
+        self.stop()
+        self.handle = "seek"
+        if 118 <= ev.y <= 172:
+            self.handle = min(range(5), key=lambda i: abs(self.nodes[i][0] - ev.x))
+        elif 75 <= ev.y <= 114:
+            self.handle = "hero"
+        elif 24 <= ev.y <= 74:
+            for k in ("start", "end"):
+                if abs(self.xat(self.cut[k]) - ev.x) <= 8:
+                    self.handle = k
+        self.scrub(ev)
+
+    def scrub(self, ev):
+        if self.handle is None:
+            return
+        d = self.cut
+        t = self.sec(ev.x)
+        if isinstance(self.handle, int):
+            d["speeds"][self.handle] = round(
+                float(np.clip(0.5 + (165 - ev.y) / 26, 0.5, 2)), 2
+            )
+            t = d["start"] + (d["end"] - d["start"]) * self.handle / 4
+            self.note("拖动速度节点 · 右键恢复常速")
+        elif self.handle == "hero":
+            d["hero"] = float(np.clip(t, d["start"] + 0.0001, d["end"] - 0.0001))
+            self.note("橙色高光 · 点击「一键卡点」对齐最近鼓点")
+        elif self.handle == "start":
+            d["start"] = min(d["end"] - 1 / self.fps, t)
+        elif self.handle == "end":
+            d["end"] = max(d["start"] + 1 / self.fps, t)
+        if self.handle == "seek" and (t < d["start"] or t >= d["end"]):
+            self.goto(round(t * self.fps))
+            return
+        if self.handle != "seek":
+            self.clock_update()
+            self.drawtime()
+        self.render_at = float(np.interp(t, self.src, self.dst))
+        self.request(False)
+
+    def up(self, ev):
+        if self.handle is None:
+            return
+        if self.handle in ("start", "end"):
+            d = self.cut
+            if not d["start"] < d["hero"] < d["end"]:
+                d["hero"] = (d["start"] + d["end"]) / 2
+            self.drawtime()
+        self.handle = None
+        if self.resume:
+            self.request(True)
+
+    def reset_lane(self, ev):
+        if not self.path:
+            return
+        if 118 <= ev.y <= 172:
+            self.reset_speed()
+        elif 75 <= ev.y <= 114:
+            self.align()
+        else:
+            self.trim(None)

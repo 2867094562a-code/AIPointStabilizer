@@ -128,6 +128,10 @@ def audio(src, directory, start, end, speeds, n):
     return result
 
 
+def should_mix(u, fps, method, normal):
+    return method != "采样" and 0.025 < u < 0.975 and not (59.5 < fps < 60.5 and normal)
+
+
 def render(
     src,
     out,
@@ -142,6 +146,7 @@ def render(
     neural_mode=False,
     music="",
     report=None,
+    method=None,
 ):
     if not shutil.which("ffmpeg") or not shutil.which("ffprobe"):
         raise RuntimeError("需要 FFmpeg 和 ffprobe")
@@ -150,6 +155,8 @@ def render(
     n, fps, W, H = e.probe(src)
     if end > n / fps + 0.001:
         raise ValueError("出点超过片尾")
+    method = method or ("RIFE" if neural_mode else "光流")
+    neural_mode = method == "RIFE"
     times = mapping(start, end, speeds)
     factor = min(1, limit / max(W, H)) if limit else 1
     w, h = [max(2, round(x * factor / 2) * 2) for x in (W, H)]
@@ -217,9 +224,7 @@ def render(
                             a = b
                             b = read(idx + 1) if idx + 1 < n else a
                         u = at - idx
-                        if 0.025 < u < 0.975 and not (
-                            59.5 < fps < 60.5 and all(x == 1 for x in speeds)
-                        ):
+                        if should_mix(u, fps, method, all(x == 1 for x in speeds)):
                             f = flow.mix(a, b, u, idx)
                             count += 1
                         else:

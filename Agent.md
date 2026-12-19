@@ -6,6 +6,9 @@
 
 | 文件 | 维护范围 |
 | --- | --- |
+| studio.py | 主时间轴直接编辑、预览传输与素材库 |
+| preview.py | 后台 JPEG 代理、声音和插帧显示，禁止从工作线程访问 Tk |
+| shape_track.py | 轮廓融合、旋转缩放趋势、预判裁切边界 |
 | main.py | Tk 中文界面、后台任务、原始与稳定预览、轨迹修正、项目读写 |
 | engine.py | 视频解码、光流与 AI 跟踪、轨迹平滑、裁切、FFmpeg 导出 |
 | retime.py | 速度曲线、光流插帧、音频重采样和 60 fps 导出 |
@@ -22,7 +25,7 @@
 
 ## 在这台电脑上工作
 
-源码位于 E:\AIPointStabilizer，部署副本位于 E:\Apps\AIPointStabilizer-0.3.0。只在源码目录修改代码，工作区的 dist 是可重建产物。部署副本独立于源码，不会随着 git pull 自动改变。当前用户的模型缓存在 %LOCALAPPDATA%\AIPointStabilizer。视频和 .aps 文件归用户所有，发布时排除。
+源码位于 E:\AIPointStabilizer，部署副本位于 E:\Apps\AIPointStabilizer-0.4.0。只在源码目录修改代码，工作区的 dist 是可重建产物。部署副本独立于源码，不会随着 git pull 自动改变。当前用户的模型缓存在 %LOCALAPPDATA%\AIPointStabilizer。视频和 .aps 文件归用户所有，发布时排除。
 
 在 PowerShell 中执行下列命令，首次配置按 README 创建虚拟环境。避免使用全局 Python 中的多份 OpenCV。
 
@@ -55,3 +58,7 @@ git status --short
 - 不要把 ncnn 推理合并回 Tk 进程。自定义层及 ncnn.Mat 的输入数组须持有强引用，直到 net.clear 或完成 clone。构建采用独立 ncnn wheel，见 README。
 - 首次打开项目或最小化时，时间轴宽度不足应跳过绘制。打包后可执行 AIPointStabilizer.exe --check-rife 验证子进程和回退，结果在本机模型目录的 check-rife.txt。
 - 测试输出端卡点，勿用源时间代替变速后时间。更新项目时保留旧版 .aps 默认值。
+
+## 0.4 回归要点
+
+使用两个真实项目验证时间轴、拖动节点、配乐波形、卡点和三种插帧模式，检查播放结束、快速切换素材和关闭时的进程释放。时间轴按源时间绘制，播放和声音使用变速后的输出时钟。用成片重新测量目标中心和局部相似变换，不能只测试补偿矩阵本身。

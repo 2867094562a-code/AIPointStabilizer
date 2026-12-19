@@ -93,6 +93,8 @@ def track(path, points, box, progress=lambda x: None, width=800, product=False):
     rows = []
     prev = None
     corrections = []
+    outlines = []
+    depth_steps = []
     try:
         while True:
             ok, f = c.read()
@@ -115,6 +117,9 @@ def track(path, points, box, progress=lambda x: None, width=800, product=False):
                         from product import Landmark
 
                         landmark = Landmark(f, rect)
+                        from shape_track import Region, outline, fuse
+
+                        region = Region(f, rect)
                 p = (
                     np.float32(np.array(points) * [w, h])
                     if direct
@@ -171,8 +176,24 @@ def track(path, points, box, progress=lambda x: None, width=800, product=False):
                     p = corners(g)
             if product:
                 corrections.append(adj)
+                # Estimate depth from the visible body, independently of lid rotation.
+                dz = np.nan
+                if prev is not None and region.wh[1] > region.wh[0] and outlines[-1]:
+                    cx, cy = outlines[-1][:2]
+                    rw, rh = region.wh * [1.26, 0.81]
+                    area = tuple(
+                        map(int, [max(0, cx - rw / 2), max(0, cy - rh / 2), rw, rh])
+                    )
+                    lp = corners(prev, area)
+                    lq, ok_depth = flow(prev, g, lp)
+                    D, num = fit(lp[ok_depth], lq[ok_depth])
+                    if num >= 5:
+                        dz = np.clip(np.log(np.linalg.norm(D[0, :2])), -0.024, 0.024)
+                depth_steps.append(dz)
             prev = g
             xy = (T @ [*A, 1])[:2]
+            if product:
+                outlines.append(outline(f, xy, region))
             rows.append(
                 [
                     *xy,
@@ -192,6 +213,18 @@ def track(path, points, box, progress=lambda x: None, width=800, product=False):
                 cv.GaussianBlur(offset, (1, 31), 4, borderType=cv.BORDER_REPLICATE)
                 - offset
             )
+            rows = fuse(rows, outlines, fps)
+            dz = np.asarray(depth_steps)
+            if np.isfinite(dz).mean() > 0.7:
+                from shape_track import blur
+
+                depth = np.cumsum(
+                    np.where(
+                        np.isfinite(dz), dz, np.diff(rows[:, 3], prepend=rows[0, 3])
+                    )
+                )
+                residual = depth - rows[:, 3]
+                rows[:, 3] += residual - blur(residual, max(1, fps * 0.25))
         return rows, [w, h]
     finally:
         c.release()
@@ -227,7 +260,16 @@ def transforms(
         target = target.copy()
         target[:2] = (x[:, :2].max(0) + x[:, :2].min(0)) / 2
         target[0] = np.clip(target[0], size[0] * 0.47, size[0] * 0.53)
+        # Preserve slow orbit/approach, cancel fast roll and changes in apparent depth.
+        from shape_track import blur
+
+        target[2:] = 0
+        target = np.broadcast_to(target, x.shape).copy()
+        target[:, 2:] = blur(x[:, 2:], max(1, fps * smooth / 145))
     d = (target - x) * strength / 100
+    if product:
+        d[:, 2] = np.clip(d[:, 2], -0.07, 0.07)
+        d[:, 3] = np.clip(d[:, 3], -0.09, 0.09)
     a = d[:, 2] if rotate else np.zeros(len(x))
     k = np.exp(np.clip(d[:, 3], -0.6, 0.6)) if scale else np.ones(len(x))
     C, S = np.cos(a) * k, np.sin(a) * k
@@ -246,10 +288,10 @@ def transforms(
     affine = np.concatenate(
         [L * z, (half + z * offset - L @ (half * z))[:, :, None]], axis=2
     )
-    if product and crop and not scale and not rotate:
-        from product import constrain
+    if product and crop:
+        from shape_track import soften_pan
 
-        affine = constrain(affine, size, z)
+        affine = soften_pan(affine, size, fps)
     return affine, z
 
 
