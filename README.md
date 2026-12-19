@@ -1,6 +1,16 @@
-# AI Point Stabilizer · Windows 预览版 0.2.0
+# AI Point Stabilizer · Windows 预览版 0.3.0
 
 轻量中文桌面工具，使用 Tk、NumPy 和无 GUI 版 OpenCV。视频解码、跟踪与画面补偿在本地完成，不依赖 CUDA、PyTorch 或浏览器运行时。显卡不承担推理，不要求 4GB 显存常驻。未在 RTX 3050 实机跑分。
+
+## 0.3 商品短片工作流
+
+1. 「商品」模式下在首帧拖框，框住不容易被遮挡的商品轮廓或标志。透明容器建议框盖子。ViTTrack 给出跟踪框，局部光流预测帧间运动，初始区域的主色标志帮助纠偏。强反光、同色背景或遮挡仍可能误跟，原始视图可 Shift 点击修正。
+2. 默认启用平移锁定，按轨迹范围选择靠近水平中心的构图。未启用旋转和缩放补偿时，自动裁切会限制平移，超出放大上限时优先避免镜像边缘。转到其他模式后可按需重设参数。
+3. 打开「轻剪辑 · 60 fps」，可选内置 120 BPM 原创配乐或本地音频。配乐替换原声。本地音频使用频谱变化估计强起音，仅分析前 180 秒，节奏不清晰时建议切换到内置配乐。过短配乐末尾会静音。
+4. 「发送 9 张缩略图」默认关闭。勾选后点击「生成建议」才会把最多 9 张长边不超过 512 像素的画面、时间码、文字要求和可用节拍位置发给小米 MiMo。请先确认画面不含隐私。模型描述可能误判，剪辑前请核实。未勾选时维持文字统计模式。
+5. AI 建议会填入入出点、高光和速度曲线。已选配乐时自动卡点。也可自行填写原片高光秒数，点「对齐鼓点」。紫线表示鼓点，橙线表示原片高光。调整五个倍率使高光和片尾尽量落在输出时间轴的强拍上。受限于 0.5–2 倍速，无法保证完全重合。手动改曲线或配乐后请重新对齐。更换音频文件路径后需重新选择。
+6. 勾选「RIFE 神经补帧」后导出。首次下载约 10.6 MB 的 [RIFE 4.6 权重](https://github.com/nihui/rife-ncnn-vulkan/tree/a7532fc3f9f8f008cd6eecd6f2ffe2a9698e0cf7/models/rife-v4.6)，校验后缓存在 %LOCALAPPDATA%/AIPointStabilizer/rife-v4.6。使用 [ncnn](https://github.com/Tencent/ncnn) 独立 CPU 子进程，最多四个推理线程，运动场长边上限 512，再映射至输出尺寸合成。高对比跳切取邻近帧，子进程出错回退到光流，完成时显示实际神经补帧数量。首次下载需联网。程序包不含权重。
+7. 「应用曲线」后保存项目。重开 .aps 会恢复速度、配乐及插帧选项。状态栏显示界面异常位置，最近一次异常类型及行号记录在 %LOCALAPPDATA%/AIPointStabilizer/last-error.txt，不写入密钥、画面和文件路径。
 
 ## 轻剪辑和 60 fps
 
@@ -8,7 +18,7 @@
 
 默认长边 1920，不放大小图。可勾选原分辨率。需要 FFmpeg 和 ffprobe。使用输出时钟反查源帧，DIS 双向光流在相邻帧之间合成，突变处回退到近邻帧。慢动作、遮挡、反光边缘可能出现变形。原声按同一速度曲线重采样，音高会变化，可关闭。当前界面每次编辑一个连续片段，不含多轨拼接。
 
-小米 MiMo 使用官方按量接口，输入自己的密钥后点「生成建议」，发送文字要求和按半秒汇总的位移、抖动、跟踪质量及帧率时长。返回剪辑区间、速度曲线和说明，用户可修改后导出。界面不保存密钥。使用该服务会产生费用。
+文字模式下，小米 MiMo 使用官方按量接口，输入自己的密钥后点「生成建议」，发送文字要求和按半秒汇总的位移、抖动、跟踪质量及帧率时长。返回剪辑区间、速度曲线和说明，用户可修改后导出。界面不保存密钥。使用该服务会产生费用。
 
 ## 开始使用
 
@@ -36,13 +46,14 @@ Windows x64，使用带 Tk 的 Python 3.10，PowerShell 下运行
 ~~~powershell
 python -m venv .venv
 .venv\Scripts\python -m pip install -r requirements.txt
+.venv\Scripts\python -m pip install --no-deps ncnn==1.0.20261020
 .venv\Scripts\python main.py
 .venv\Scripts\python -m unittest
 .venv\Scripts\python -m pip install pyinstaller==6.22.3
 .\build.ps1
 ~~~
 
-测试首次运行需下载模型。框架使用 [OpenCV](https://github.com/opencv/opencv)、[NumPy](https://github.com/numpy/numpy) 和 [FFmpeg](https://ffmpeg.org/)。发行包不含独立 FFmpeg 命令行程序或模型。芯片性能、编码速度和可用内存会影响处理时间。分析长边最多 800 像素，顺序读取帧，仅保留短期图像、缩略图及轨迹，视频分辨率不会因分析代理而降低。
+测试首次运行需下载 ViTTrack 模型。RIFE 已缓存时还会测试子进程异常回退。框架使用 [OpenCV](https://github.com/opencv/opencv)、[NumPy](https://github.com/numpy/numpy) 和 [FFmpeg](https://ffmpeg.org/)。发行包不含独立 FFmpeg 命令行程序或模型。芯片性能、编码速度和可用内存会影响处理时间。分析长边最多 800 像素，顺序读取帧，仅保留短期图像、缩略图及轨迹，视频分辨率不会因分析代理而降低。
 
 ## 范围与限制
 

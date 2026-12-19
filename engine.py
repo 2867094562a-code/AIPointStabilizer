@@ -79,7 +79,7 @@ def fit(p, q):
     return M, len(p)
 
 
-def track(path, points, box, progress=lambda x: None, width=800):
+def track(path, points, box, progress=lambda x: None, width=800, product=False):
     n, fps, W, H = probe(path)
     w = max(1, round(W * min(1, width / max(W, H))))
     h = max(1, round(w * H / W))
@@ -92,6 +92,7 @@ def track(path, points, box, progress=lambda x: None, width=800):
     T = np.eye(3)
     rows = []
     prev = None
+    corrections = []
     try:
         while True:
             ok, f = c.read()
@@ -100,6 +101,7 @@ def track(path, points, box, progress=lambda x: None, width=800):
             f = cv.resize(f, (w, h), interpolation=cv.INTER_AREA)
             g = cv.cvtColor(f, cv.COLOR_BGR2GRAY)
             score = 1.0
+            adj = np.zeros(2)
             if prev is None:
                 if box:
                     rect = tuple(map(int, np.array(box) * [w, h, w, h]))
@@ -109,6 +111,10 @@ def track(path, points, box, progress=lambda x: None, width=800):
                     cfg.net = model()
                     tracker = cv.TrackerVit_create(cfg)
                     tracker.init(f, rect)
+                    if product:
+                        from product import Landmark
+
+                        landmark = Landmark(f, rect)
                 p = (
                     np.float32(np.array(points) * [w, h])
                     if direct
@@ -140,7 +146,18 @@ def track(path, points, box, progress=lambda x: None, width=800):
                 T = M @ T
                 if box:
                     found, r = tracker.update(f)
-                    if found:
+                    if product:
+                        predicted = (T @ [*A, 1])[:2]
+                        vit_center = (
+                            np.array(r[:2]) + np.array(r[2:]) / 2 if found else None
+                        )
+                        center, score = landmark.refine(f, predicted, vit_center, score)
+                        adj = center - predicted
+                        T[:2, 2] += adj
+                        wh = landmark.wh
+                        upper = np.clip(center - wh / 2, 0, [w, h] - wh)
+                        rect = tuple(map(int, [*upper, *wh]))
+                    elif found:
                         rect = r
                         center = np.array(r[:2]) + np.array(r[2:]) / 2
                         weight = 0.18 if score > 0.45 else 1.0
@@ -152,6 +169,8 @@ def track(path, points, box, progress=lambda x: None, width=800):
                     p[good] = q[good]
                 else:
                     p = corners(g)
+            if product:
+                corrections.append(adj)
             prev = g
             xy = (T @ [*A, 1])[:2]
             rows.append(
@@ -166,7 +185,14 @@ def track(path, points, box, progress=lambda x: None, width=800):
                 progress(len(rows) / n)
         if len(rows) < max(1, n - 1):
             raise ValueError("视频提前结束，请先转为恒定帧率 MP4")
-        return np.array(rows), [w, h]
+        rows = np.array(rows)
+        if product:
+            offset = np.cumsum(corrections, axis=0)
+            rows[:, :2] += (
+                cv.GaussianBlur(offset, (1, 31), 4, borderType=cv.BORDER_REPLICATE)
+                - offset
+            )
+        return rows, [w, h]
     finally:
         c.release()
 
@@ -183,6 +209,7 @@ def transforms(
     rotate=True,
     scale=False,
     crop=True,
+    product=False,
 ):
     x = rows[:, :4].copy()
     x[:, 2] = np.unwrap(x[:, 2])
@@ -196,6 +223,10 @@ def transforms(
         x, (1, 2 * int(3 * sigma) + 1), sigma, borderType=cv.BORDER_REPLICATE
     )
     target = x[0] if lock else y * keep / 100 + x[0] * (1 - keep / 100)
+    if product and lock:
+        target = target.copy()
+        target[:2] = (x[:, :2].max(0) + x[:, :2].min(0)) / 2
+        target[0] = np.clip(target[0], size[0] * 0.47, size[0] * 0.53)
     d = (target - x) * strength / 100
     a = d[:, 2] if rotate else np.zeros(len(x))
     k = np.exp(np.clip(d[:, 3], -0.6, 0.6)) if scale else np.ones(len(x))
@@ -215,6 +246,10 @@ def transforms(
     affine = np.concatenate(
         [L * z, (half + z * offset - L @ (half * z))[:, :, None]], axis=2
     )
+    if product and crop and not scale and not rotate:
+        from product import constrain
+
+        affine = constrain(affine, size, z)
     return affine, z
 
 

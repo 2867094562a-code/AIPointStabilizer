@@ -1,3 +1,8 @@
+import multiprocessing
+
+if __name__ == "__main__":
+    multiprocessing.freeze_support()
+import vision, rhythm
 import retime, mimo
 import json
 import os
@@ -65,7 +70,7 @@ def btn(p, s, fn, side="left", bg=GRAY, **kw):
 class App:
     def __init__(self, r):
         self.r = r
-        r.title("AI Point Stabilizer  0.2.0   /   智能视频稳定器")
+        r.title("AI Point Stabilizer  0.3.0   /   智能视频稳定器")
         r.configure(bg=BG)
         r.geometry(
             f"{min(1400, r.winfo_screenwidth())}x{min(850, r.winfo_screenheight() - 80)}"
@@ -146,11 +151,11 @@ class App:
         label(frame(right), "稳定设置", bold=True, size=12)
         t = frame(right)
         self.modes = []
-        for i, s in enumerate(["自动", "单点", "多点", "AI 框选"]):
+        for i, s in enumerate(["自动", "单点", "多点", "AI 框", "商品"]):
             self.modes.append(
                 btn(t, s, lambda i=i: self.choose(i), bg=ACC if not i else GRAY)
             )
-            self.modes[-1].config(padx=4)
+            self.modes[-1].config(padx=4, font=("Microsoft YaHei UI", 9))
         self.labels = {}
         self.v = {}
         for k, s, val in [
@@ -182,7 +187,7 @@ class App:
                 command=lambda x, num=num: (num.config(text=x + "%"), self.update()),
             ).pack(fill="x", padx=7, pady=2)
         for k, s, val in [
-            ("lock", "锁定首帧位置（忽略运镜保留）", 0),
+            ("lock", "位置锁定（商品模式自动构图）", 0),
             ("rotate", "旋转补偿", 1),
             ("scale", "缩放补偿", 0),
             ("crop", "自动裁切 · 超限镜像填边", 1),
@@ -230,7 +235,22 @@ class App:
         r.bind("<Left>", lambda _: self.goto(self.i - 1))
         r.bind("<Right>", lambda _: self.goto(self.i + 1))
         r.protocol("WM_DELETE_WINDOW", self.close)
+        self.last_error = ""
+        r.report_callback_exception = self.ui_error
         self.poll()
+
+    def ui_error(self, kind, value, tb):
+        import traceback
+
+        location = traceback.extract_tb(tb)[-1]
+        self.last_error = f"{kind.__name__} · {location.name} 第 {location.lineno} 行"
+        self.note("界面操作未完成  " + self.last_error)
+        try:
+            path = Path(os.getenv("LOCALAPPDATA", Path.home())) / "AIPointStabilizer"
+            path.mkdir(exist_ok=True, parents=True)
+            (path / "last-error.txt").write_text(self.last_error, encoding="utf8")
+        except OSError:
+            pass
 
     def close(self):
         if self.busy:
@@ -239,6 +259,7 @@ class App:
             return
         if self.path:
             self.cap.release()
+        self.stop()
         self.r.destroy()
 
     def note(self, s):
@@ -288,7 +309,12 @@ class App:
             if fn == "error":
                 self.note("已停止")
                 if "取消" not in x:
-                    mb.showerror("任务未完成", x)
+                    self.note("任务未完成 · " + x[:85])
+                    if (
+                        getattr(self, "editor_status", None) is not None
+                        and self.editor_status.winfo_exists()
+                    ):
+                        self.editor_status.config(text=x[:180])
             else:
                 self.note("完成")
                 fn(x)
@@ -332,11 +358,13 @@ class App:
         self.clear()
         self.note("选择自动防抖、首帧选点或 AI 框选")
 
+        frame_count = self.n
+
         def thumbs():
             cap = cv.VideoCapture(path)
             a = []
             try:
-                for i in np.linspace(0, self.n - 1, 14).astype(int):
+                for i in np.linspace(0, frame_count - 1, 14).astype(int):
                     if path != self.path:
                         return
                     cap.set(1, int(i))
@@ -348,7 +376,7 @@ class App:
             finally:
                 cap.release()
 
-        threading.Thread(target=thumbs, daemon=True).start()
+        threading.Thread(target=thumbs, daemon=False).start()
         return True
 
     def switch(self, _):
@@ -418,6 +446,14 @@ class App:
             b.config(bg=ACC if i == j else GRAY)
         self.show(0)
         self.v["lock"].set(i > 0)
+        if i == 4:
+            for k, v in dict(
+                rotate=False, scale=False, crop=True, strength=100, zoom=145
+            ).items():
+                self.v[k].set(v)
+                if k in self.labels:
+                    self.labels[k].config(text=f"{v}%")
+            self.note("框住商品或稳定的彩色标志，例如瓶盖。构图会自动平衡左右裁切。")
         self.clear()
 
     def clear(self):
@@ -453,11 +489,15 @@ class App:
         self.tracklist.config(
             text=s
             or (
-                "◩  ViTTrack"
+                ("◩  商品锁定" if self.mode == 4 else "◩  ViTTrack")
                 if self.box
-                else ["自动检测画面特征", "点击首帧", "点击添加跟踪点", "拖动选择目标"][
-                    self.mode
-                ]
+                else [
+                    "自动检测画面特征",
+                    "点击首帧",
+                    "点击添加跟踪点",
+                    "拖动选择目标",
+                    "框选商品或彩色标志",
+                ][self.mode]
             )
         )
         self.draw()
@@ -501,7 +541,7 @@ class App:
             self.note("请回到首帧并选择原始视图")
             return
         p = self.xy(event)
-        if self.mode == 3:
+        if self.mode in (3, 4):
             self.drag = p
         elif self.mode:
             self.points = [p] if self.mode == 1 else self.points + [p]
@@ -639,7 +679,9 @@ class App:
     def drawtime(self):
         c = self.timeline
         c.delete("all")
-        w = max(1, c.winfo_width() - 116)
+        w = c.winfo_width() - 116
+        if w < 2:
+            return
         for y, s in [(50, "▣   视频轨道"), (108, "∿   运动轨迹")]:
             c.create_text(50, y, text=s, fill=FG)
             c.create_rectangle(108, y - 23, w + 108, y + 23, fill=BG, outline=GRAY)
@@ -701,7 +743,12 @@ class App:
                 f"分析完成  ·  低质量帧 {sum(self.rows[:, 4] < 0.35)}  ·  拖动白线对比"
             )
 
-        self.job(lambda p: e.track(self.path, self.points, self.box, p), done)
+        self.job(
+            lambda p: e.track(
+                self.path, self.points, self.box, p, product=self.mode == 4
+            ),
+            done,
+        )
 
     def update(self):
         if self.rows is None:
@@ -721,6 +768,7 @@ class App:
             self.adjusted,
             self.size,
             self.fps,
+            product=self.mode == 4,
             **{k: v.get() for k, v in self.v.items()},
         )
         self.crop.config(text=f"实际放大  {z:.1%}")
@@ -811,6 +859,11 @@ class App:
         dur = self.n / self.fps
         data = self.cut or dict(start=0, end=dur, speeds=[1.0] * 5, reason="")
         speeds = data["speeds"].copy()
+        music = tk.StringVar(value=data.get("music", ""))
+        hero = tk.StringVar(
+            value=str(data.get("hero", round((data["start"] + data["end"]) / 2, 3)))
+        )
+        beats = []
         head = frame(w)
         label(head, "曲线变速", size=14, bold=True)
         info = label(head, "", "right", GREEN, 10)
@@ -858,6 +911,18 @@ class App:
             info.config(
                 text=f"原片 {dur:.2f} s     →     输出 {retime.clock(a, b, speeds)[0][-1]:.2f} s    ·   60 fps"
             )
+            dt, src = retime.clock(a, b, speeds)
+            for beat in beats[:240]:
+                if beat > dt[-1]:
+                    break
+                bx = 52 + 668 * (np.interp(beat, dt, src) - a) / (b - a)
+                graph.create_line(bx, 27, bx, 179, fill="#463d70", width=2)
+            try:
+                hx = 52 + 668 * (float(hero.get()) - a) / (b - a)
+                if 52 <= hx <= 720:
+                    graph.create_line(hx, 25, hx, 180, fill="#ffbe66", width=2)
+            except ValueError:
+                pass
             for v in [0.5, 1, 1.5, 2]:
                 y = 222 - 98 * v
                 graph.create_line(52, y, 720, y, fill=GRAY)
@@ -903,9 +968,20 @@ class App:
             btn(row, name, lambda v=v: preset(v))
         label(row, "上下拖动五个节点调整倍率", "right", DIM, 9)
         row = frame(w)
-        label(row, "MiMo 智能剪辑", bold=True)
-        key = field("API Key", "", 24, True)
-        goal = field("要求", "突出运镜转折", 20)
+        label(row, "MiMo", bold=True)
+        visual = tk.BooleanVar(value=False)
+        tk.Checkbutton(
+            row,
+            text="发送 9 张缩略图",
+            variable=visual,
+            bg=PANEL,
+            fg=FG,
+            selectcolor=ACC,
+            activebackground=PANEL,
+            activeforeground=FG,
+        ).pack(side="left")
+        key = field("Key", "", 14, True)
+        goal = field("要求", "突出商品细节", 15)
         message = tk.Label(
             w,
             bg=PANEL,
@@ -918,6 +994,16 @@ class App:
             or "仅向小米发送运动统计和文字要求。视频与声音留在本机，密钥不保存。",
         )
         message.pack(fill="x")
+        self.editor_status = message
+
+        def toggle_vision(*args):
+            message.config(
+                text="视觉剪辑将向小米发送最多 9 张长边 512 像素的抽帧、时间码、鼓点及要求。不会上传音频或完整视频。"
+                if visual.get()
+                else "仅发送运动统计和文字要求。密钥不保存。"
+            )
+
+        visual.trace_add("write", toggle_vision)
 
         def ask():
             if self.busy:
@@ -928,27 +1014,119 @@ class App:
                 message.config(text="请填写 MiMo API Key")
                 return
 
+            use_visual = visual.get()
+            current_beats = list(beats)
+
             def done(d):
                 if not w.winfo_exists():
                     return
                 start.set(d["start"])
                 end.set(d["end"])
                 preset(d["speeds"])
+                hero.set(str(d.get("hero", round((d["start"] + d["end"]) / 2, 3))))
                 message.config(text=d["reason"])
+                if music.get():
+                    snap()
 
             key.set("")
             message.config(text="MiMo 正在分析运动轨迹…")
             self.job(
-                lambda p: mimo.recommend(self.adjusted, self.fps, token, task), done
+                lambda p: (
+                    vision.plan(self.path, token, task, current_beats)
+                    if use_visual
+                    else mimo.recommend(self.adjusted, self.fps, token, task)
+                ),
+                done,
             )
 
         btn(row, "生成建议", ask, "right", ACC)
         row = frame(w)
+        label(row, "高光 / 秒", size=9)
+        tk.Entry(
+            row,
+            width=7,
+            textvariable=hero,
+            bg=BG,
+            fg=FG,
+            insertbackground=FG,
+            relief="flat",
+        ).pack(side="left")
+        hero.trace_add("write", draw)
+
+        def snap():
+            if self.busy:
+                return
+            try:
+                a, b = values()
+                h = float(hero.get())
+                if not a < h < b:
+                    raise ValueError("高光时刻须在入点和出点之间")
+            except ValueError as ex:
+                message.config(text=str(ex))
+                return
+            path = music.get() or rhythm.DEMO
+            music.set(path)
+
+            def finish(v):
+                if not w.winfo_exists():
+                    return
+                beats[:] = list(v)
+                controls, actual, target = rhythm.align(a, b, h, speeds, v)
+                preset(controls)
+                status.config(
+                    text=f"高光 {actual[0]:.2f}s · 偏差 {abs(target[0] - actual[0]) * 1000:.0f}ms"
+                )
+
+            if path == rhythm.DEMO:
+                finish(rhythm.detect(path, 2 * (b - a) + 1))
+            else:
+                self.job(lambda _: rhythm.detect(path, 2 * (b - a) + 1), finish)
+
+        def choose_music():
+            selected = fd.askopenfilename(
+                parent=w, filetypes=[("音乐", "*.wav *.mp3 *.m4a *.flac *.aac")]
+            )
+            if selected:
+                music.set(selected)
+                snap()
+
+        def clear_music():
+            music.set("")
+            beats.clear()
+            status.config(text="")
+            draw()
+
+        btn(row, "内置 120 BPM", lambda: (music.set(rhythm.DEMO), snap()))
+        btn(row, "选择配乐", choose_music)
+        btn(row, "对齐鼓点", snap)
+        btn(row, "取消配乐", clear_music)
+        status = label(row, "", "right", GREEN, 9)
+        row = frame(w)
+        caption = label(row, "", size=9, color=DIM)
+
+        def describe(*_):
+            caption.config(
+                text=(
+                    "配乐替换原声 · " + Path(music.get()).name[:36]
+                    if music.get()
+                    else "未使用配乐"
+                )
+                + "     紫线 = 鼓点   橙线 = 高光    ·    先选择配乐，再生成建议即可自动卡点"
+            )
+
+        music.trace_add("write", describe)
+        describe()
+        if music.get() == rhythm.DEMO:
+            beats[:] = list(rhythm.detect(rhythm.DEMO, 2 * dur + 1))
+            draw()
+        row = frame(w)
+        neural = tk.BooleanVar(value=data.get("neural", False))
         sound = tk.BooleanVar(value=data.get("sound", True))
         full = tk.BooleanVar(value=data.get("full", False))
         for title, v in [
-            ("保留原声（随速变调）", sound),
-            ("原分辨率（默认长边 1920）", full),
+            ("RIFE 神经补帧", neural),
+            ("原声（随速变调）", sound),
+            ("原分辨率", full),
         ]:
             tk.Checkbutton(
                 row,
@@ -969,7 +1147,17 @@ class App:
             except ValueError as ex:
                 mb.showerror("参数错误", str(ex), parent=w)
                 return
+            try:
+                highlight = float(hero.get())
+                if not np.isfinite(highlight):
+                    raise ValueError
+            except ValueError:
+                message.config(text="请填写有效高光时间")
+                return
             self.cut = dict(
+                music=music.get(),
+                neural=neural.get(),
+                hero=highlight,
                 start=a,
                 end=b,
                 speeds=speeds.copy(),
@@ -989,13 +1177,33 @@ class App:
                 ms = self.ms
                 limit = 0 if full.get() else 1920
                 audio = sound.get()
+                use_rife = neural.get()
+                soundtrack = music.get()
+                report = {}
+                self.note(
+                    "正在导出 · 首次 RIFE 推理需下载 10.6 MB 权重"
+                    if use_rife
+                    else "正在导出…"
+                )
                 self.job(
                     lambda p: retime.render(
-                        self.path, out, ms, self.size, a, b, speeds, p, limit, audio
+                        self.path,
+                        out,
+                        ms,
+                        self.size,
+                        a,
+                        b,
+                        speeds,
+                        p,
+                        limit,
+                        audio,
+                        use_rife,
+                        soundtrack,
+                        report,
                     ),
                     lambda stats: mb.showinfo(
                         "60 fps 导出完成",
-                        f"{out}\\n共 {stats[0]} 帧，光流合成 {stats[1]} 帧",
+                        f"{out}\\n共 {stats[0]} 帧，插帧请求 {stats[1]} 帧，RIFE 合成 {report.get('neural', 0)} 帧。{report.get('reason', '')}",
                     ),
                 )
             else:
@@ -1074,8 +1282,30 @@ if __name__ == "__main__":
 
     if os.name == "nt":
         ctypes.windll.user32.SetProcessDPIAware()
+    if sys.argv[1:] == ["--check-rife"]:
+        import neural
+
+        def verify():
+            img = np.zeros((96, 160, 3), np.uint8)
+            img[20:60, 30:80] = 255
+            flow = neural.Neural(160, 96, retime.Optical(160, 96))
+            try:
+                for i in range(4):
+                    flow.mix(img, np.roll(img, 8, axis=1), 0.5, i)
+                if flow.proc:
+                    flow.pipe.send(None)
+                    flow.proc.join(5)
+                    flow.mix(img, np.roll(img, 8, axis=1), 0.5, 5)
+                return f"RIFE {flow.count}/4; fallback {bool(flow.reason)}"
+            finally:
+                flow.close()
+
+        neural.ROOT.mkdir(exist_ok=True, parents=True)
+        (neural.ROOT / "check-rife.txt").write_text(verify(), encoding="utf8")
+        sys.exit(0)
     root = tk.Tk()
     app = App(root)
+    root.update_idletasks()
     if len(sys.argv) > 1:
         if sys.argv[1].lower().endswith(".aps"):
             app.open_project(sys.argv[1])

@@ -139,6 +139,9 @@ def render(
     progress=lambda x: None,
     limit=1920,
     sound=True,
+    neural_mode=False,
+    music="",
+    report=None,
 ):
     if not shutil.which("ffmpeg") or not shutil.which("ffprobe"):
         raise RuntimeError("需要 FFmpeg 和 ffprobe")
@@ -152,6 +155,7 @@ def render(
     w, h = [max(2, round(x * factor / 2) * 2) for x in (W, H)]
     cap = cv.VideoCapture(src)
     count = 0
+    neural_flow = None
     try:
         with tempfile.TemporaryDirectory(dir=Path(out).parent) as tmp:
             folder = Path(tmp)
@@ -184,6 +188,10 @@ def render(
                 str(movie),
             ]
             flow = Optical(w, h)
+            if neural_mode:
+                import neural
+
+                flow = neural_flow = neural.Neural(w, h, flow)
 
             def read(i):
                 ok, f = cap.read()
@@ -230,8 +238,13 @@ def render(
                         p.wait()
                     if not p.stdin.closed:
                         p.stdin.close()
+            if neural_flow:
+                neural_flow.close()
+                if report is not None:
+                    report.update(neural=neural_flow.count, reason=neural_flow.reason)
             has_audio = (
                 sound
+                and not music
                 and subprocess.check_output(
                     [
                         "ffprobe",
@@ -253,6 +266,31 @@ def render(
                 if has_audio
                 else None
             )
+            if music:
+                import rhythm
+
+                snd = folder / "beat.raw"
+                if music == rhythm.DEMO:
+                    rhythm.compose(snd, len(times))
+                else:
+                    run(
+                        [
+                            "-i",
+                            music,
+                            "-vn",
+                            "-af",
+                            "apad",
+                            "-t",
+                            str(len(times) / 60),
+                            "-ar",
+                            "48000",
+                            "-ac",
+                            "2",
+                            "-f",
+                            "f32le",
+                            str(snd),
+                        ]
+                    )
             if snd:
                 run(
                     [
@@ -280,5 +318,7 @@ def render(
             progress(1)
             os.replace(final if snd else movie, out)
     finally:
+        if neural_flow:
+            neural_flow.close()
         cap.release()
     return len(times), count
