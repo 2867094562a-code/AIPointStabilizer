@@ -1,0 +1,17 @@
+$ErrorActionPreference = 'Stop'
+Set-Location $PSScriptRoot
+$python = '.venv\Scripts\python.exe'
+& $python -m PyInstaller --noconfirm --onedir --windowed --exclude-module PIL --name AIPointStabilizer main.py
+if ($LASTEXITCODE) { throw "Build failed" }
+$target = 'dist\AIPointStabilizer'
+Copy-Item README.md $target
+$site = '.venv\Lib\site-packages'
+$lic = New-Item -ItemType Directory -Force "$target\licenses"
+Copy-Item "$site\opencv_python_headless-*.dist-info\LICENSE*" $lic
+Copy-Item "$site\numpy-*.dist-info\LICENSE.txt" "$lic\numpy.txt"
+$base = & $python -c 'import sys; print(sys.base_prefix)'
+Copy-Item "$base\LICENSE.txt" "$lic\python.txt"
+Copy-Item "notices\*.txt" $lic
+Copy-Item "$base\tcl\tk8.6\license.terms" "$lic\tk.txt"
+tar.exe -a -cf dist\AIPointStabilizer-win64.zip -C dist AIPointStabilizer
+if ($LASTEXITCODE) { throw "Packaging failed" }

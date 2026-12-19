@@ -1,0 +1,310 @@
+"""Streaming similarity tracking. Coordinates in normalized screen space at the UI boundary."""
+
+import hashlib
+import os
+import shutil
+import subprocess
+import tempfile
+import urllib.request
+from pathlib import Path
+
+import cv2 as cv
+import numpy as np
+
+cv.setNumThreads(min(6, os.cpu_count() or 2))
+cv.ocl.setUseOpenCL(False)
+MODEL = Path(os.getenv("LOCALAPPDATA", Path.home())) / "AIPointStabilizer" / "vit.onnx"
+URL = "https://media.githubusercontent.com/media/opencv/opencv_zoo/48b10fa505aeb51fbd127fc60a5c660040e823b7/models/object_tracking_vittrack/object_tracking_vittrack_2023sep.onnx"
+SHA = "2990f0b7cd44d92afa48cd97db6de7be113fc1d9594fddb74e2725c10478e91d"
+
+
+def model():
+    if not MODEL.exists():
+        MODEL.parent.mkdir(exist_ok=True, parents=True)
+        with urllib.request.urlopen(URL, timeout=40) as r:
+            b = r.read(800000)
+        if hashlib.sha256(b).hexdigest() != SHA:
+            raise ValueError("模型下载校验失败")
+        MODEL.write_bytes(b)
+    if hashlib.sha256(MODEL.read_bytes()).hexdigest() != SHA:
+        raise ValueError("模型校验失败 " + str(MODEL))
+    return str(MODEL)
+
+
+def probe(path):
+    c = cv.VideoCapture(path)
+    try:
+        ok, f = c.read()
+        if not ok:
+            raise ValueError("无法解码视频")
+        n, fps = int(c.get(cv.CAP_PROP_FRAME_COUNT)), c.get(cv.CAP_PROP_FPS)
+        if n < 1 or not fps > 0:
+            raise ValueError("无法读取帧率或长度")
+        return n, fps, f.shape[1], f.shape[0]
+    finally:
+        c.release()
+
+
+def corners(img, region=None):
+    mask = None
+    if region is not None:
+        mask = np.zeros_like(img)
+        x, y, w, h = region
+        mask[y : y + h, x : x + w] = 255
+    p = cv.goodFeaturesToTrack(img, 280, 0.012, 9, mask=mask)
+    return np.empty((0, 2), np.float32) if p is None else p.reshape(-1, 2)
+
+
+def flow(a, b, p):
+    if not len(p):
+        return p, np.zeros(0, bool)
+    q, s, _ = cv.calcOpticalFlowPyrLK(a, b, p, None, winSize=(23, 23), maxLevel=3)
+    z, t, _ = cv.calcOpticalFlowPyrLK(b, a, q, None, winSize=(23, 23), maxLevel=3)
+    valid = (s.ravel() > 0) & (t.ravel() > 0) & (np.linalg.norm(z - p, axis=1) < 1.4)
+    return q, valid & (q >= 0).all(1) & (q < [b.shape[1], b.shape[0]]).all(1)
+
+
+def fit(p, q):
+    M = np.eye(3)
+    if len(p) == 0:
+        return M, 0
+    if len(p) >= 2 and np.linalg.norm(np.ptp(p, axis=0)) > 6:
+        m, s = cv.estimateAffinePartial2D(
+            p, q, method=cv.RANSAC, ransacReprojThreshold=2
+        )
+        if m is not None and 0.85 < np.linalg.norm(m[0, :2]) < 1.18:
+            M[:2] = m
+            return M, int(s.sum())
+    M[:2, 2] = np.median(q - p, axis=0)
+    return M, len(p)
+
+
+def track(path, points, box, progress=lambda x: None, width=800):
+    n, fps, W, H = probe(path)
+    w = max(1, round(W * min(1, width / max(W, H))))
+    h = max(1, round(w * H / W))
+    c = cv.VideoCapture(path)
+    direct = bool(points) and not box
+    anchor = np.mean(points, axis=0) if direct else np.array([0.5, 0.5])
+    if box:
+        anchor = np.array(box[:2]) + np.array(box[2:]) / 2
+    A = anchor * [w, h]
+    T = np.eye(3)
+    rows = []
+    prev = None
+    try:
+        while True:
+            ok, f = c.read()
+            if not ok:
+                break
+            f = cv.resize(f, (w, h), interpolation=cv.INTER_AREA)
+            g = cv.cvtColor(f, cv.COLOR_BGR2GRAY)
+            score = 1.0
+            if prev is None:
+                if box:
+                    rect = tuple(map(int, np.array(box) * [w, h, w, h]))
+                    if min(rect[2:]) < 10:
+                        raise ValueError("请扩大选框")
+                    cfg = cv.TrackerVit_Params()
+                    cfg.net = model()
+                    tracker = cv.TrackerVit_create(cfg)
+                    tracker.init(f, rect)
+                p = (
+                    np.float32(np.array(points) * [w, h])
+                    if direct
+                    else corners(g, rect if box else None)
+                )
+                if direct:
+                    patches = [cv.getRectSubPix(g, (25, 25), tuple(pt)) for pt in p]
+            else:
+                q, good = flow(prev, g, p)
+                # Retry failed LK points against their original patch in a bounded window.
+                if direct:
+                    for j in np.flatnonzero(~good):
+                        x, y = np.rint(p[j]).astype(int)
+                        x0, y0 = max(0, x - 80), max(0, y - 80)
+                        search = g[y0 : min(h, y + 81), x0 : min(w, x + 81)]
+                        if min(search.shape) < 25 or patches[j].std() < 6:
+                            continue
+                        _, peak, _, pos = cv.minMaxLoc(
+                            cv.matchTemplate(search, patches[j], cv.TM_CCOEFF_NORMED)
+                        )
+                        if peak > 0.82:
+                            good[j] = True
+                            q[j] = (x0 + pos[0] + 12, y0 + pos[1] + 12)
+                M, count = fit(p[good], q[good])
+                score = count / max(1, len(p))
+                if not direct and count < 4:
+                    M = np.eye(3)
+                    score = 0
+                T = M @ T
+                if box:
+                    found, r = tracker.update(f)
+                    if found:
+                        rect = r
+                        center = np.array(r[:2]) + np.array(r[2:]) / 2
+                        weight = 0.18 if score > 0.45 else 1.0
+                        T[:2, 2] += weight * (center - (T @ [*A, 1])[:2])
+                        score = max(score, float(tracker.getTrackingScore()))
+                    p = corners(g, rect)
+                elif direct:
+                    p = cv.transform(p[None], M[:2])[0]
+                    p[good] = q[good]
+                else:
+                    p = corners(g)
+            prev = g
+            xy = (T @ [*A, 1])[:2]
+            rows.append(
+                [
+                    *xy,
+                    np.arctan2(T[1, 0], T[0, 0]),
+                    np.log(max(1e-6, np.linalg.norm(T[:2, 0]))),
+                    score,
+                ]
+            )
+            if len(rows) % 4 == 0:
+                progress(len(rows) / n)
+        if len(rows) < max(1, n - 1):
+            raise ValueError("视频提前结束，请先转为恒定帧率 MP4")
+        return np.array(rows), [w, h]
+    finally:
+        c.release()
+
+
+def transforms(
+    rows,
+    size,
+    fps,
+    strength=85,
+    smooth=55,
+    keep=40,
+    zoom=115,
+    lock=False,
+    rotate=True,
+    scale=False,
+    crop=True,
+):
+    x = rows[:, :4].copy()
+    x[:, 2] = np.unwrap(x[:, 2])
+    # Isolated low confidence frames are interpolated before filtering.
+    good = np.flatnonzero(rows[:, 4] >= 0.35)
+    if len(good):
+        for j in range(4):
+            x[:, j] = np.interp(np.arange(len(x)), good, x[good, j])
+    sigma = max(0.5, fps * smooth / 180)
+    y = cv.GaussianBlur(
+        x, (1, 2 * int(3 * sigma) + 1), sigma, borderType=cv.BORDER_REPLICATE
+    )
+    target = x[0] if lock else y * keep / 100 + x[0] * (1 - keep / 100)
+    d = (target - x) * strength / 100
+    a = d[:, 2] if rotate else np.zeros(len(x))
+    k = np.exp(np.clip(d[:, 3], -0.6, 0.6)) if scale else np.ones(len(x))
+    C, S = np.cos(a) * k, np.sin(a) * k
+    L = np.stack([C, -S, S, C], 1).reshape(-1, 2, 2)
+    half = np.array(size) / 2
+    offset = x[:, :2] + d[:, :2] - half - np.einsum("nij,nj->ni", L, x[:, :2] - half)
+    # Inverse map all four output corners. Use one constant crop to prevent zoom pumping.
+    inv = np.linalg.inv(L)
+    bound = np.abs(inv) @ half
+    margin = half - np.abs(np.einsum("nij,nj->ni", inv, offset))
+    z = (
+        min(zoom / 100, max(1, float(np.max(bound / np.maximum(margin, 0.01)))))
+        if crop
+        else 1.0
+    )
+    affine = np.concatenate(
+        [L * z, (half + z * offset - L @ (half * z))[:, :, None]], axis=2
+    )
+    return affine, z
+
+
+def matrix(m, size, W, H):
+    ratio = np.array([W, H]) / size
+    return m * ratio[:, None] / np.r_[ratio, 1]
+
+
+def warp(f, m, size):
+    H, W = f.shape[:2]
+    return cv.warpAffine(
+        f, matrix(m, size, W, H), (W, H), borderMode=cv.BORDER_REFLECT_101
+    )
+
+
+def export(src, out, ms, size, progress=lambda x: None):
+    if not shutil.which("ffmpeg"):
+        raise RuntimeError("导出需要 FFmpeg，请安装后重启程序")
+    n, fps, w, h = probe(src)
+    if Path(out).resolve() == Path(src).resolve():
+        raise ValueError("请选择不同的输出文件")
+    c = cv.VideoCapture(src)
+    try:
+        with tempfile.TemporaryDirectory(dir=Path(out).parent) as folder:
+            dest = str(Path(folder) / "render.mp4")
+            cmd = [
+                "ffmpeg",
+                "-loglevel",
+                "error",
+                "-nostdin",
+                "-f",
+                "rawvideo",
+                "-pix_fmt",
+                "bgr24",
+                "-s",
+                f"{w}x{h}",
+                "-r",
+                str(fps),
+                "-i",
+                "pipe:0",
+                "-i",
+                src,
+                "-map",
+                "0:v",
+                "-map",
+                "1:a:0?",
+                "-c:v",
+                "libx264",
+                "-preset",
+                "veryfast",
+                "-crf",
+                "17",
+                "-vf",
+                "pad=ceil(iw/2)*2:ceil(ih/2)*2",
+                "-pix_fmt",
+                "yuv420p",
+                "-c:a",
+                "aac",
+                "-b:a",
+                "192k",
+                "-movflags",
+                "+faststart",
+                dest,
+            ]
+            with tempfile.TemporaryFile() as log:
+                p = subprocess.Popen(
+                    cmd,
+                    stdin=subprocess.PIPE,
+                    stderr=log,
+                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                )
+                try:
+                    for i, m in enumerate(ms):
+                        ok, f = c.read()
+                        if not ok:
+                            raise ValueError("解码中断")
+                        p.stdin.write(warp(f, m, size).tobytes())
+                        progress((i + 1) / len(ms))
+                    p.stdin.close()
+                    if p.wait():
+                        raise BrokenPipeError()
+                except BrokenPipeError:
+                    log.seek(0)
+                    raise RuntimeError(log.read().decode(errors="replace")[-500:])
+                finally:
+                    if p.poll() is None:
+                        p.kill()
+                        p.wait()
+                    if not p.stdin.closed:
+                        p.stdin.close()
+            os.replace(dest, out)
+    finally:
+        c.release()

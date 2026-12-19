@@ -1,0 +1,12 @@
+.venv/
+__pycache__/
+*.log
+*.spec
+build/
+dist/
+*.onnx
+*.mp4
+*.zip
+*.env
+scratch/
+*.aps
