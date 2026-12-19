@@ -4,6 +4,7 @@ import urllib.parse
 import urllib.request
 
 SERVICES = {
+    "小米 MiMo": ("https://api.xiaomimimo.com/v1", "mimo-v2.6-pro"),
     "OpenAI": ("https://api.openai.com/v1", "gpt-4o-mini"),
     "Claude": ("https://api.anthropic.com/v1", ""),
     "Gemini": ("https://generativelanguage.googleapis.com/v1beta/openai", ""),
@@ -63,6 +64,9 @@ def suggest(service, url, name, key, question):
     if claude:
         headers.update({"anthropic-version": "2023-06-01", "x-api-key": key})
         body["max_tokens"] = 512
+    elif service == "小米 MiMo":
+        headers["api-key"] = key
+        body["thinking"] = {"type": "disabled"}
     elif key:
         headers["Authorization"] = "Bearer " + key
     req = urllib.request.Request(

@@ -1,6 +1,14 @@
-# AI Point Stabilizer · Windows 预览版 0.1.0
+# AI Point Stabilizer · Windows 预览版 0.2.0
 
 轻量中文桌面工具，使用 Tk、NumPy 和无 GUI 版 OpenCV。视频解码、跟踪与画面补偿在本地完成，不依赖 CUDA、PyTorch 或浏览器运行时。显卡不承担推理，不要求 4GB 显存常驻。未在 RTX 3050 实机跑分。
+
+## 轻剪辑和 60 fps
+
+先导入并分析视频，再点「轻剪辑 · 60 fps」。以秒输入剪辑入出点或使用当前帧。五个速度节点沿原片区间等距排列，上下拖动可设 0.5–2.0 倍速，节点间平滑过渡。应用曲线后保存项目即可下次修改。普通预览和主窗口导出仍按原速工作。要使用曲线请在轻剪辑窗口内点「导出 60 fps」。
+
+默认长边 1920，不放大小图。可勾选原分辨率。需要 FFmpeg 和 ffprobe。使用输出时钟反查源帧，DIS 双向光流在相邻帧之间合成，突变处回退到近邻帧。慢动作、遮挡、反光边缘可能出现变形。原声按同一速度曲线重采样，音高会变化，可关闭。当前界面每次编辑一个连续片段，不含多轨拼接。
+
+小米 MiMo 使用官方按量接口，输入自己的密钥后点「生成建议」，发送文字要求和按半秒汇总的位移、抖动、跟踪质量及帧率时长。返回剪辑区间、速度曲线和说明，用户可修改后导出。界面不保存密钥。使用该服务会产生费用。
 
 ## 开始使用
 
@@ -17,9 +25,9 @@
 
 首次 AI 框选从 [OpenCV Zoo](https://github.com/opencv/opencv_zoo/tree/48b10fa505aeb51fbd127fc60a5c660040e823b7/models/object_tracking_vittrack) 下载独立的 714726 字节 ONNX 权重并验证 SHA-256，缓存到 %LOCALAPPDATA%/AIPointStabilizer/vit.onnx。无需 API Key，其他跟踪模式完全离线。离线安装可将同一权重放在该位置，校验值见 engine.py。第三方许可证见 notices。
 
-模型服务仅用于文字调参。选择服务并核对地址，输入模型 ID 和密钥，发送后将返回值限制在四个滑块的范围内。仅发送调参要求及参数定义，不发送画面、文件名或轨迹。密钥不写入项目。远程服务使用 HTTPS，本机地址可用 HTTP。可能产生服务商费用。
+主窗口模型服务用于文字调参。选择服务并核对地址，输入模型 ID 和密钥，发送后将返回值限制在四个滑块的范围内。仅发送调参要求及参数定义，不发送画面、文件名或轨迹。密钥不写入项目。远程服务使用 HTTPS，本机地址可用 HTTP。可能产生服务商费用。
 
-预设 OpenAI、Claude、Gemini、DeepSeek、通义千问、豆包、智谱、Kimi、MiniMax、文心、Grok、Mistral、OpenRouter、硅基流动、Ollama、LM Studio、vLLM 和自定义兼容服务。Claude 使用 Messages，其余使用 Chat Completions。地址是基础 URL，按账户区域和可用模型修改。已做本地模拟协议测试，未逐家联网验证。暂不支持专用视频推理 API、Responses-only 模型或需要额外签名的接口。
+预设小米 MiMo、OpenAI、Claude、Gemini、DeepSeek、通义千问、豆包、智谱、Kimi、MiniMax、文心、Grok、Mistral、OpenRouter、硅基流动、Ollama、LM Studio、vLLM 和自定义兼容服务。Claude 使用 Messages，其余使用 Chat Completions。地址是基础 URL，按账户区域和可用模型修改。MiMo 剪辑已联网验证，其他服务已做本地模拟协议测试，未逐家联网验证。暂不支持专用视频推理 API、Responses-only 模型或需要额外签名的接口。
 
 ## 从源码运行
 

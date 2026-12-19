@@ -1,3 +1,4 @@
+import retime, mimo
 import json
 import os
 import queue
@@ -64,7 +65,7 @@ def btn(p, s, fn, side="left", bg=GRAY, **kw):
 class App:
     def __init__(self, r):
         self.r = r
-        r.title("AI Point Stabilizer   /   智能视频稳定器")
+        r.title("AI Point Stabilizer  0.2.0   /   智能视频稳定器")
         r.configure(bg=BG)
         r.geometry(
             f"{min(1400, r.winfo_screenwidth())}x{min(850, r.winfo_screenheight() - 80)}"
@@ -88,12 +89,16 @@ class App:
         self.frames = []
         self.ms = None
         bar = frame(r, bg=BG, padx=10, pady=6)
-        label(bar, "◉", color="#a799ff", size=18)
+        base = Path(__file__).parent
+        self.mark = tk.PhotoImage(file=str(base / "mark.png"))
+        r.iconphoto(True, self.mark)
+        tk.Label(bar, image=self.mark, bg=BG).pack(side="left")
         label(bar, "AI Point Stabilizer", size=14, bold=True)
         btn(bar, "＋ 导入", self.load)
         btn(bar, "保存项目", self.save)
         btn(bar, "打开项目", self.open_project)
         btn(bar, "  导出视频  ↗ ", self.render, "right", ACC)
+        btn(bar, "轻剪辑 · 60 fps", self.edit, "right", ACC)
         btn(bar, "◇  模型服务", self.api, "right")
         st = frame(r, "bottom", bg=BG)
         label(st, "●  CPU 本地跟踪", color=GREEN)
@@ -307,6 +312,7 @@ class App:
             return
         if self.path:
             self.cap.release()
+        self.cut = None
         self.path = path
         self.cap = cv.VideoCapture(path)
         self.i = 0
@@ -747,6 +753,7 @@ class App:
         )
         if path:
             data = dict(
+                cut=self.cut,
                 keys=self.keys,
                 path=self.path,
                 mode=self.mode,
@@ -759,10 +766,10 @@ class App:
             Path(path).write_text(json.dumps(data), encoding="utf8")
             self.note("项目已保存")
 
-    def open_project(self):
+    def open_project(self, path=None):
         if self.busy:
             return
-        path = fd.askopenfilename(filetypes=[("稳定项目", "*.aps")])
+        path = path or fd.askopenfilename(filetypes=[("稳定项目", "*.aps")])
         if not path:
             return
         try:
@@ -771,6 +778,7 @@ class App:
                 raise ValueError("原视频不存在")
             if not self.load(d["path"]):
                 return
+            self.cut = d.get("cut")
             self.choose(d["mode"])
             self.points = d["points"]
             self.box = d["box"]
@@ -787,6 +795,215 @@ class App:
             self.note("已打开项目")
         except Exception as ex:
             mb.showerror("项目错误", str(ex))
+
+    def edit(self):
+        if self.busy:
+            return
+        if self.ms is None:
+            mb.showinfo("剪辑", "请先导入视频并完成分析")
+            return
+        self.stop()
+        w = tk.Toplevel(self.r)
+        w.title("轻剪辑   /   60 fps")
+        w.transient(self.r)
+        w.grab_set()
+        w.configure(bg=PANEL, padx=14, pady=10)
+        dur = self.n / self.fps
+        data = self.cut or dict(start=0, end=dur, speeds=[1.0] * 5, reason="")
+        speeds = data["speeds"].copy()
+        head = frame(w)
+        label(head, "曲线变速", size=14, bold=True)
+        info = label(head, "", "right", GREEN, 10)
+        row = frame(w)
+
+        def field(text, value, width=8, secret=False):
+            label(row, text, size=9)
+            v = tk.StringVar(value=str(value))
+            ent = tk.Entry(
+                row,
+                textvariable=v,
+                width=width,
+                bg=BG,
+                fg=FG,
+                bd=5,
+                relief="flat",
+                insertbackground=FG,
+                show="*" if secret else "",
+            )
+            ent.pack(side="left")
+            return v
+
+        start = field("入点 / 秒", round(data["start"], 4))
+        btn(row, "用当前帧", lambda: start.set(round(self.i / self.fps, 4)))
+        end = field("出点 / 秒", round(data["end"], 4))
+        btn(row, "用当前帧", lambda: end.set(round((self.i + 1) / self.fps, 4)))
+        btn(row, "全片", lambda: (start.set(0), end.set(round(dur, 4))))
+        graph = tk.Canvas(w, width=760, height=218, bg=BG, highlightthickness=0)
+        graph.pack(fill="x", pady=6)
+
+        def values():
+            a = float(start.get())
+            b = float(end.get())
+            if not (0 <= a < b <= dur + 0.001):
+                raise ValueError("请检查入点和出点")
+            return a, min(b, dur)
+
+        def draw(*args):
+            graph.delete("all")
+            try:
+                a, b = values()
+            except ValueError:
+                info.config(text="入出点无效")
+                return
+            info.config(
+                text=f"原片 {dur:.2f} s     →     输出 {retime.clock(a, b, speeds)[0][-1]:.2f} s    ·   60 fps"
+            )
+            for v in [0.5, 1, 1.5, 2]:
+                y = 222 - 98 * v
+                graph.create_line(52, y, 720, y, fill=GRAY)
+                graph.create_text(25, y, text=f"{v:.1f}×", fill=DIM)
+            t = np.linspace(0, 1, 201)
+            graph.create_line(
+                *np.c_[52 + t * 668, 222 - 98 * retime.speed_at(t, speeds)].flatten(),
+                fill=GREEN,
+                width=3,
+            )
+            for i, v in enumerate(speeds):
+                x = 52 + i * 167
+                y = 222 - 98 * v
+                graph.create_line(x, 26, x, 175, fill="#383e49", dash=(3, 4))
+                graph.create_oval(
+                    x - 7, y - 7, x + 7, y + 7, fill=ACC, outline="white", width=2
+                )
+                graph.create_text(x, y - 16, text=f"{v:.2f}×", fill=FG)
+                graph.create_text(x, 200, text=f"{a + (b - a) * i / 4:.2f}s", fill=DIM)
+
+        def drag(event):
+            i = max(0, min(4, round((event.x - 52) / 167)))
+            speeds[i] = round(max(0.5, min(2, (222 - event.y) / 98)), 2)
+            draw()
+
+        graph.bind("<Button-1>", drag)
+        graph.bind("<B1-Motion>", drag)
+        for v in (start, end):
+            v.trace_add("write", draw)
+        draw()
+        row = frame(w)
+
+        def preset(v):
+            speeds[:] = v
+            draw()
+
+        for name, v in [
+            ("常速", [1] * 5),
+            ("慢动作", [0.5] * 5),
+            ("先快后慢", [1, 1.5, 0.5, 1.2, 1]),
+            ("渐入", [0.5, 0.6, 1, 1, 1]),
+        ]:
+            btn(row, name, lambda v=v: preset(v))
+        label(row, "上下拖动五个节点调整倍率", "right", DIM, 9)
+        row = frame(w)
+        label(row, "MiMo 智能剪辑", bold=True)
+        key = field("API Key", "", 24, True)
+        goal = field("要求", "突出运镜转折", 20)
+        message = tk.Label(
+            w,
+            bg=PANEL,
+            fg=DIM,
+            wraplength=730,
+            justify="left",
+            height=3,
+            anchor="w",
+            text=data.get("reason")
+            or "仅向小米发送运动统计和文字要求。视频与声音留在本机，密钥不保存。",
+        )
+        message.pack(fill="x")
+
+        def ask():
+            if self.busy:
+                return
+            token = key.get().strip()
+            task = goal.get()
+            if not token:
+                message.config(text="请填写 MiMo API Key")
+                return
+
+            def done(d):
+                if not w.winfo_exists():
+                    return
+                start.set(d["start"])
+                end.set(d["end"])
+                preset(d["speeds"])
+                message.config(text=d["reason"])
+
+            key.set("")
+            message.config(text="MiMo 正在分析运动轨迹…")
+            self.job(
+                lambda p: mimo.recommend(self.adjusted, self.fps, token, task), done
+            )
+
+        btn(row, "生成建议", ask, "right", ACC)
+        row = frame(w)
+        sound = tk.BooleanVar(value=data.get("sound", True))
+        full = tk.BooleanVar(value=data.get("full", False))
+        for title, v in [
+            ("保留原声（随速变调）", sound),
+            ("原分辨率（默认长边 1920）", full),
+        ]:
+            tk.Checkbutton(
+                row,
+                text=title,
+                bg=PANEL,
+                fg=FG,
+                selectcolor=ACC,
+                activebackground=PANEL,
+                activeforeground=FG,
+                variable=v,
+            ).pack(side="left")
+
+        def apply(render):
+            if self.busy:
+                return
+            try:
+                a, b = values()
+            except ValueError as ex:
+                mb.showerror("参数错误", str(ex), parent=w)
+                return
+            self.cut = dict(
+                start=a,
+                end=b,
+                speeds=speeds.copy(),
+                sound=sound.get(),
+                full=full.get(),
+                reason=message.cget("text"),
+            )
+            if render:
+                out = fd.asksaveasfilename(
+                    parent=w,
+                    defaultextension=".mp4",
+                    initialfile=Path(self.path).stem + "_60fps.mp4",
+                    filetypes=[("MP4", "*.mp4")],
+                )
+                if not out:
+                    return
+                ms = self.ms
+                limit = 0 if full.get() else 1920
+                audio = sound.get()
+                self.job(
+                    lambda p: retime.render(
+                        self.path, out, ms, self.size, a, b, speeds, p, limit, audio
+                    ),
+                    lambda stats: mb.showinfo(
+                        "60 fps 导出完成",
+                        f"{out}\\n共 {stats[0]} 帧，光流合成 {stats[1]} 帧",
+                    ),
+                )
+            else:
+                self.note("曲线已保存到当前项目，导出变速请使用轻剪辑窗口")
+            w.destroy()
+
+        btn(row, "导出 60 fps", lambda: apply(True), "right", ACC)
+        btn(row, "应用曲线", lambda: apply(False), "right")
 
     def api(self):
         if self.busy:
@@ -860,5 +1077,8 @@ if __name__ == "__main__":
     root = tk.Tk()
     app = App(root)
     if len(sys.argv) > 1:
-        app.load(sys.argv[1])
+        if sys.argv[1].lower().endswith(".aps"):
+            app.open_project(sys.argv[1])
+        else:
+            app.load(sys.argv[1])
     root.mainloop()

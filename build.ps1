@@ -1,7 +1,7 @@
 $ErrorActionPreference = 'Stop'
 Set-Location $PSScriptRoot
 $python = '.venv\Scripts\python.exe'
-& $python -m PyInstaller --noconfirm --onedir --windowed --exclude-module PIL --name AIPointStabilizer main.py
+& $python -m PyInstaller --noconfirm --onedir --windowed --icon logo.ico --add-data "mark.png;." --exclude-module PIL --name AIPointStabilizer main.py
 if ($LASTEXITCODE) { throw "Build failed" }
 $target = 'dist\AIPointStabilizer'
 Copy-Item README.md $target
