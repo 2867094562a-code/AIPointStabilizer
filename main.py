@@ -70,10 +70,22 @@ def btn(p, s, fn, side="left", bg=GRAY, **kw):
 from studio import Studio
 
 
+# Tracking selects landmarks. Presets select which motion is compensated.
+PROFILES = {
+    "手持轻稳": (80, 42, 92, 110, False, True, False),
+    "步行强稳": (100, 80, 85, 121, False, True, True),
+    "横移跟拍": (95, 55, 100, 115, False, True, False),
+    "定机位": (100, 85, 0, 122, True, True, True),
+    "低裁切": (72, 38, 100, 106, False, True, False),
+    "商品环绕": (100, 70, 100, 130, True, True, True),
+    "盒装防抖": (100, 70, 100, 126, True, True, True),
+}
+
+
 class App(Studio):
     def __init__(self, r):
         self.r = r
-        r.title("AI Point Stabilizer  0.4.0   /   智能视频稳定器")
+        r.title("AI Point Stabilizer  0.5.0   /   智能视频稳定器")
         r.configure(bg=BG)
         r.geometry(
             f"{min(1550, r.winfo_screenwidth())}x{min(945, r.winfo_screenheight() - 80)}"
@@ -160,7 +172,7 @@ class App(Studio):
         btn(bar, "✦  AI 剪辑", self.edit, "right")
         st = frame(r, "bottom", bg=BG)
         label(st, "●   本地模式", color=GREEN)
-        self.cache_label = label(st, "CPU  ·  轻量预览", color=DIM, size=9)
+        self.cache_label = label(st, "GPU 自动  ·  轻量预览", color=DIM, size=9)
         self.info = label(st, "", "right", DIM, 9)
         self.status = label(st, "导入视频或打开项目", color=DIM, size=9)
         self.timeline_init(r)
@@ -190,7 +202,25 @@ class App(Studio):
             r, "right", "y", width=274 if self.small else 285, padx=12, pady=5
         )
         right.pack_propagate(False)
-        label(frame(right), "稳定设置", bold=True, size=12)
+        heading = frame(right)
+        label(heading, "稳定设置", bold=True, size=12)
+        self.profile = tk.StringVar(value="自定义")
+        picker = tk.OptionMenu(
+            heading, self.profile, *PROFILES.keys(), command=self.use_profile
+        )
+        picker.configure(
+            bg=GRAY,
+            fg=FG,
+            bd=0,
+            highlightthickness=0,
+            activebackground=ACC,
+            activeforeground=FG,
+            width=9,
+        )
+        picker["menu"].configure(
+            bg=PANEL, fg=FG, activebackground=ACC, activeforeground=FG, bd=0
+        )
+        picker.pack(side="right", padx=2, pady=2)
         t = frame(right)
         label(t, "稳定模式", size=9, color=DIM)
         self.modes = []
@@ -418,17 +448,45 @@ class App(Studio):
         self.hudbtn.config(fg=FG if self.hud else DIM)
         self.draw()
 
+    def use_profile(self, name):
+        if self.busy:
+            return
+        product = name in ("商品环绕", "盒装防抖")
+        if product != (self.mode == 4):
+            self.choose(4 if product else 0)
+        self.profile.set(name)
+        for k, v in zip(
+            ("strength", "smooth", "keep", "zoom", "lock", "rotate", "scale", "crop"),
+            (*PROFILES[name], True),
+        ):
+            self.v[k].set(v)
+            if k in self.labels:
+                self.labels[k].config(text=f"{v}%")
+        if self.rows is not None:
+            self.update()
+        elif product:
+            self.note("在首帧框选商品主体。透明玻璃瓶请框瓶盖。")
+        else:
+            self.note("已应用 " + name + "  ·  点击开始分析")
+
     def choose(self, i):
         if self.busy:
             return
         self.mode = i
+        self.profile.set("商品环绕" if i == 4 else "自定义")
         for j, b in enumerate(self.modes):
             b.config(bg=ACC if i == j else GRAY)
         self.show(0)
         self.v["lock"].set(i > 0)
         if i == 4:
             for k, v in dict(
-                rotate=True, scale=True, crop=True, strength=100, zoom=138, smooth=70
+                rotate=True,
+                scale=True,
+                crop=True,
+                strength=100,
+                zoom=130,
+                smooth=70,
+                keep=100,
             ).items():
                 self.v[k].set(v)
                 if k in self.labels:
@@ -720,6 +778,7 @@ class App(Studio):
             self.size,
             self.fps,
             product=self.mode == 4,
+            profile=self.profile.get(),
             **{k: v.get() for k, v in self.v.items()},
         )
         self.crop.config(text=f"实际放大  {z:.1%}")
@@ -764,7 +823,7 @@ class App(Studio):
             ),
             lambda result: mb.showinfo(
                 "导出完成",
-                f"{out}\n{result[0]} 帧 · {d.get('method')} · RIFE {report.get('neural', 0)} 帧 {report.get('reason', '')}",
+                f"{out}\n{result[0]} 帧 · {d.get('method')} · RIFE {report.get('backend', '')} {report.get('neural', 0)} 帧 {report.get('reason', '')}",
             ),
         )
 
@@ -799,6 +858,7 @@ class App(Studio):
                 keys=self.keys,
                 path=self.path,
                 mode=self.mode,
+                profile=self.profile.get(),
                 points=self.points,
                 box=self.box,
                 settings={k: v.get() for k, v in self.v.items()},
@@ -829,6 +889,7 @@ class App(Studio):
                 self.cut.setdefault("speeds", [1.0] * 5)
             self.clock_update()
             self.choose(d["mode"])
+            self.profile.set(d.get("profile", "自定义"))
             self.points = d["points"]
             self.box = d["box"]
             self.invalidate()
@@ -1298,11 +1359,12 @@ if __name__ == "__main__":
             try:
                 for i in range(4):
                     flow.mix(img, np.roll(img, 8, axis=1), 0.5, i)
+                backend, completed = flow.backend, flow.count
                 if flow.proc:
                     flow.pipe.send(None)
                     flow.proc.join(5)
                     flow.mix(img, np.roll(img, 8, axis=1), 0.5, 5)
-                return f"RIFE {flow.count}/4; fallback {bool(flow.reason)}"
+                return f"RIFE {completed}/4; backend {backend}; fallback {flow.backend}"
             finally:
                 flow.close()
 

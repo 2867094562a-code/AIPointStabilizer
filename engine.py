@@ -95,6 +95,7 @@ def track(path, points, box, progress=lambda x: None, width=800, product=False):
     corrections = []
     outlines = []
     depth_steps = []
+    refine = bool(product and box and box[3] * h > box[2] * w)
     try:
         while True:
             ok, f = c.read()
@@ -203,7 +204,7 @@ def track(path, points, box, progress=lambda x: None, width=800, product=False):
                 ]
             )
             if len(rows) % 4 == 0:
-                progress(len(rows) / n)
+                progress(len(rows) / n * (0.72 if refine else 1))
         if len(rows) < max(1, n - 1):
             raise ValueError("视频提前结束，请先转为恒定帧率 MP4")
         rows = np.array(rows)
@@ -225,9 +226,62 @@ def track(path, points, box, progress=lambda x: None, width=800, product=False):
                 )
                 residual = depth - rows[:, 3]
                 rows[:, 3] += residual - blur(residual, max(1, fps * 0.25))
+            if refine and len(rows) > 12:
+                c.release()
+                refine_body(path, rows, [w, h], fps, region.wh, progress)
         return rows, [w, h]
     finally:
         c.release()
+
+
+def refine_body(path, rows, size, fps, wh, progress):
+    """Estimate residual scale and roll on a stabilized proxy for tall products."""
+    from shape_track import blur
+
+    ms, z = transforms(rows, size, fps, 100, 70, 100, 119, True, True, True, True, True)
+    prev = None
+    center = rows[0, :2]
+    motion = np.zeros((len(rows), 2))
+    cap = cv.VideoCapture(path)
+    try:
+        for i, m in enumerate(ms):
+            ok, bgr = cap.read()
+            if not ok:
+                return
+            g = cv.cvtColor(
+                cv.resize(bgr, tuple(size), interpolation=cv.INTER_AREA),
+                cv.COLOR_BGR2GRAY,
+            )
+            curr = warp(g, m, size)
+            if i:
+                estimates = []
+                for fraction in (1.0, 0.88):
+                    extent = wh * z * [1.38 * fraction, 0.88 * fraction]
+                    area = tuple(
+                        map(int, [*np.maximum(0, center - extent / 2), *extent])
+                    )
+                    a = corners(prev, area)
+                    b, good = flow(prev, curr, a)
+                    fit_m, num = fit(a[good], b[good])
+                    if num >= 6 and num >= 0.48 * good.sum():
+                        estimates.append(
+                            [
+                                np.log(np.linalg.norm(fit_m[0, :2])),
+                                np.arctan2(fit_m[1, 0], fit_m[0, 0]),
+                            ]
+                        )
+                if estimates:
+                    motion[i] = np.clip(np.mean(estimates, axis=0), -0.02, 0.02)
+            center = m @ np.r_[rows[i, :2], 1]
+            prev = curr
+            if i % 4 == 0:
+                progress(0.72 + 0.28 * (i + 1) / len(rows))
+    finally:
+        cap.release()
+    path = np.cumsum(motion, axis=0)
+    residual = np.clip(path - blur(path, max(1, fps * 0.2)), -0.018, 0.018)
+    rows[:, 3] += 0.94 * residual[:, 0]
+    rows[:, 2] += 0.70 * residual[:, 1]
 
 
 def transforms(
@@ -243,6 +297,7 @@ def transforms(
     scale=False,
     crop=True,
     product=False,
+    profile="",
 ):
     x = rows[:, :4].copy()
     x[:, 2] = np.unwrap(x[:, 2])
@@ -267,6 +322,8 @@ def transforms(
         target = np.broadcast_to(target, x.shape).copy()
         target[:, 2:] = blur(x[:, 2:], max(1, fps * smooth / 145))
     d = (target - x) * strength / 100
+    if profile == "横移跟拍":
+        d[:, 0] *= 0.24
     if product:
         d[:, 2] = np.clip(d[:, 2], -0.07, 0.07)
         d[:, 3] = np.clip(d[:, 3], -0.09, 0.09)
@@ -276,23 +333,13 @@ def transforms(
     L = np.stack([C, -S, S, C], 1).reshape(-1, 2, 2)
     half = np.array(size) / 2
     offset = x[:, :2] + d[:, :2] - half - np.einsum("nij,nj->ni", L, x[:, :2] - half)
-    # Inverse map all four output corners. Use one constant crop to prevent zoom pumping.
-    inv = np.linalg.inv(L)
-    bound = np.abs(inv) @ half
-    margin = half - np.abs(np.einsum("nij,nj->ni", inv, offset))
-    z = (
-        min(zoom / 100, max(1, float(np.max(bound / np.maximum(margin, 0.01)))))
-        if crop
-        else 1.0
-    )
-    affine = np.concatenate(
-        [L * z, (half + z * offset - L @ (half * z))[:, :, None]], axis=2
-    )
-    if product and crop:
-        from shape_track import soften_pan
+    if crop:
+        from shape_track import constrain
 
-        affine = soften_pan(affine, size, fps)
-    return affine, z
+        return constrain(
+            L, offset, size, fps, zoom / 100, product, product and profile == "商品环绕"
+        )
+    return np.concatenate([L, (half + offset - L @ half)[:, :, None]], axis=2), 1.0
 
 
 def matrix(m, size, W, H):
@@ -300,11 +347,39 @@ def matrix(m, size, W, H):
     return m * ratio[:, None] / np.r_[ratio, 1]
 
 
+def edge_maps(affine, W, H):
+    """Smoothly compress only the outer bands that would leave the source.
+    A quadratic falloff has zero slope where the rigid interior starts.
+    """
+    inv = cv.invertAffineTransform(affine)
+    hi = np.array([W - 1, H - 1])
+    lower = np.minimum(inv[:, :2], 0) @ hi + inv[:, 2]
+    upper = np.maximum(inv[:, :2], 0) @ hi + inv[:, 2]
+    if (lower >= -0.01).all() and (upper <= hi + 0.01).all():
+        return None
+    maps = []
+    x = np.arange(W, dtype=np.float32)
+    y = np.arange(H, dtype=np.float32)[:, None]
+    for i, (a, b, c) in enumerate(inv.astype(np.float32)):
+        coord = a * x + b * y + c
+        band = max(2.0, (upper[i] - lower[i]) * 0.275)
+        if lower[i] < 0:
+            shift = np.maximum(0, 1 - (coord - float(lower[i])) / band)
+            coord += min(-lower[i], 0.45 * band) * shift * shift
+        if upper[i] > hi[i]:
+            shift = np.maximum(0, 1 - (float(upper[i]) - coord) / band)
+            coord -= min(upper[i] - hi[i], 0.45 * band) * shift * shift
+        maps.append(np.clip(coord, 0, float(hi[i])))
+    return maps
+
+
 def warp(f, m, size):
     H, W = f.shape[:2]
-    return cv.warpAffine(
-        f, matrix(m, size, W, H), (W, H), borderMode=cv.BORDER_REFLECT_101
-    )
+    affine = matrix(m, size, W, H)
+    maps = edge_maps(affine, W, H)
+    if maps is None:
+        return cv.warpAffine(f, affine, (W, H), borderMode=cv.BORDER_REPLICATE)
+    return cv.remap(f, *maps, cv.INTER_LINEAR, borderMode=cv.BORDER_REPLICATE)
 
 
 def export(src, out, ms, size, progress=lambda x: None):

@@ -40,7 +40,7 @@ class TestProduct(unittest.TestCase):
     def test_worker_exit(self):
         if not all((neural.ROOT / f).exists() for f in neural.FILES):
             self.skipTest("未缓存 RIFE")
-        f = neural.Neural(160, 96, retime.Optical(160, 96))
+        f = neural.Neural(160, 96, retime.Optical(160, 96), backend="cpu")
         try:
             a = np.zeros((96, 160, 3), np.uint8)
             cv.rectangle(a, (40, 20), (90, 60), (255, 255, 255), -1)

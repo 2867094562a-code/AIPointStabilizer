@@ -1,6 +1,7 @@
 """Timeline playback worker. Tk only reads completed pictures and playback clocks."""
 
-import os, queue, subprocess, tempfile, threading, time, wave
+from collections import deque
+import queue, subprocess, tempfile, threading, time, wave
 from pathlib import Path
 import numpy as np
 import cv2 as cv
@@ -103,7 +104,9 @@ class Preview:
         self.jobs = queue.Queue()
         self.soundjobs = queue.Queue()
         self.generation = 0
-        self.latest = None
+        self.pending = deque()
+        self.primed = False
+        self.generated = 0
         self.ready = False
         self.t0 = None
         self.offset = 0
@@ -158,7 +161,9 @@ class Preview:
 
     def stop(self):
         self.generation += 1
-        self.latest = None
+        self.pending = deque()
+        self.primed = False
+        self.generated = 0
         self.t0 = None
         mute()
 
@@ -188,6 +193,22 @@ class Preview:
             )
         )
 
+    def take_due(self):
+        """Drain a bounded queue against the audio clock. Never wait in Tk."""
+        items = self.pending
+        if not self.primed or not items:
+            return None
+        frame = int(
+            (self.offset + (time.perf_counter() - self.t0 if self.t0 else 0)) * 60
+            + 0.0001
+        )
+        if self.t0 is not None and items[0][1] > frame:
+            return None
+        latest = items.popleft()
+        while items and items[0][1] <= frame - 1:
+            latest = items.popleft()
+        return latest
+
     def run(self):
         neural_flow = None
         cap = None
@@ -216,6 +237,7 @@ class Preview:
                 seq, dst, src, offset, method, ms, size, music, sound, playing = job
                 if seq != self.generation:
                     continue
+                pending = self.pending
                 try:
                     cache = {}
                     if neural_flow is not None and method != "RIFE":
@@ -224,11 +246,11 @@ class Preview:
                     if method == "RIFE" and neural_flow is None:
                         import neural
 
-                        neural_flow = neural.Neural(self.w, self.h, optical)
+                        neural_flow = neural.Neural(self.w, self.h, optical, fast=True)
                         neural_flow.size = tuple(
                             max(
                                 64,
-                                round(v * min(1, 224 / max(self.w, self.h)) / 32) * 32,
+                                round(v * min(1, 160 / max(self.w, self.h)) / 32) * 32,
                             )
                             for v in (self.w, self.h)
                         )
@@ -280,23 +302,15 @@ class Preview:
                         return cache[i]
 
                     normal = np.allclose(dst, src - src[0])
-                    previous = -1
-                    while seq == self.generation:
-                        t0 = self.t0
-                        at = offset + (
-                            time.perf_counter() - t0
-                            if t0 is not None and playing
-                            else 0
-                        )
-                        if at >= dst[-1] and previous >= 0:
-                            break
-                        frame = min(
-                            max(0, round(dst[-1] * 60) - 1), int(at * 60 + 0.0001)
-                        )
-                        if frame == previous:
+                    end = max(1, round(dst[-1] * 60))
+                    frame = min(end - 1, int(offset * 60 + 0.0001))
+                    while seq == self.generation and frame < end:
+                        if len(pending) >= 12:
                             time.sleep(0.002)
                             continue
-                        previous = frame
+                        if self.t0 is not None and playing:
+                            due = int((offset + time.perf_counter() - self.t0) * 60)
+                            frame = max(frame, min(end - 1, due))
                         pos = min(
                             self.n - 1, np.interp(frame / 60, dst, src) * self.fps
                         )
@@ -316,9 +330,17 @@ class Preview:
                         self.method = (
                             "光流回退"
                             if method == "RIFE" and neural_flow.reason
-                            else method
+                            else (
+                                "RIFE 快速 · " + opt.backend
+                                if method == "RIFE"
+                                else method
+                            )
                         )
-                        self.latest = (seq, frame, round(pos), raw, a, af)
+                        pending.append((seq, frame, round(pos), raw, a, af))
+                        self.generated += 1
+                        frame += 1
+                        if not playing or frame >= end or len(pending) >= 8:
+                            self.primed = True
                         if not playing:
                             break
                 except Exception as err:

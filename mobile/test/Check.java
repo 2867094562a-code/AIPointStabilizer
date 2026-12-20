@@ -1,0 +1,64 @@
+package studio.aipoint.mobile;
+
+// Run in a separate test VM via app_process. Only the test code uses the mock transport.
+import java.io.*;
+import java.net.*;
+import javax.net.ssl.HttpsURLConnection;
+import java.security.cert.Certificate;
+import org.json.*;
+
+public final class Check {
+    private static void require(boolean v){if(!v)throw new AssertionError();}
+    static final class Fixture extends HttpsURLConnection {
+        ByteArrayOutputStream request=new ByteArrayOutputStream();
+        Fixture(URL url){super(url);}
+        public void connect(){}
+        public void disconnect(){}
+        public boolean usingProxy(){return false;}
+        public String getCipherSuite(){return "";}
+        public Certificate[] getLocalCertificates(){return null;}
+        public Certificate[] getServerCertificates(){return null;}
+        public OutputStream getOutputStream(){return request;}
+        public int getResponseCode(){
+            boolean isMimo=url.getHost().equals("api.xiaomimimo.com");
+            require("POST".equals(getRequestMethod()));
+            require(!getInstanceFollowRedirects());
+            require(url.getPath().equals("/v1/chat/completions"));
+            require(isMimo?"test-only".equals(getRequestProperty("api-key")):"Bearer test-only".equals(getRequestProperty("Authorization")));
+            require(request.toString().contains("samples=2"));
+            require(!request.toString().contains("image_url"));
+            require(!request.toString().contains("test-only"));
+            return 200;
+        }
+        public InputStream getInputStream(){
+            try{
+                JSONObject data=new JSONObject().put("mode","步行强稳").put("strength",91).put("reason","模拟测试");
+                JSONObject answer=new JSONObject().put("message",new JSONObject().put("content",data.toString()));
+                return new ByteArrayInputStream(new JSONObject().put("choices",new JSONArray().put(answer)).toString().getBytes("UTF-8"));
+            }catch(Exception e){throw new AssertionError(e);}
+        }
+    }
+    public static void main(String[] args)throws Exception{
+        URL.setURLStreamHandlerFactory(protocol->"https".equals(protocol)?new URLStreamHandler(){
+            protected URLConnection openConnection(URL u){return new Fixture(u);}
+        }:null);
+        Motion m=new Motion(144,256);int[] pixels=new int[144*256];java.util.Random r=new java.util.Random(4);
+        for(int i=0;i<pixels.length;i++)pixels[i]=r.nextInt(256);
+        int[] shifted=new int[pixels.length];System.arraycopy(pixels,0,shifted,4,pixels.length-4);
+        m.add(pixels);m.add(shifted);require(Math.abs(m.path.get(1)[0]-4)<.3);
+        for(int i=0;i<6;i++){
+            double[][] stable=m.solve(i,100);
+            require(stable[1][0]<=0&&stable[1][3]>=1&&stable[1][3]<=1.22);
+            double[] neutral=m.solve(i,0)[0];require(neutral[0]==0&&neutral[3]==1);
+        }
+        for(String base:new String[]{Advisor.MIMO,"https://example.invalid/v1"}){
+            Advisor result=Advisor.ask(base,"mock","test-only",m,null,900);
+            require(result.mode==1&&result.strength==91);
+        }
+        try{Advisor.parse(new JSONObject().put("mode","手持轻稳").put("strength",130).toString());throw new AssertionError();}
+        catch(IOException expected){}
+        try{Advisor.ask("http://example.invalid/v1","mock","test-only",m,null,900);throw new AssertionError();}
+        catch(IOException expected){}
+        System.out.println("PASS: local motion; six modes; MiMo and compatible mock; invalid range and URL");
+    }
+}

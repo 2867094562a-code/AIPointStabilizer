@@ -1,7 +1,7 @@
 """Direct manipulation timeline, transport and live audio/video preview."""
 
-import os, time, threading, tkinter as tk
-from tkinter import filedialog as fd, messagebox as mb
+import os, time, tkinter as tk
+from tkinter import filedialog as fd
 from pathlib import Path
 import numpy as np
 import cv2 as cv
@@ -362,6 +362,11 @@ class Studio:
         self.request(True)
 
     def stop(self):
+        if getattr(self, "fast_clock", False):
+            import ctypes
+
+            ctypes.windll.winmm.timeEndPeriod(1)
+            self.fast_clock = False
         if self.media:
             self.media.stop()
         self.seq = None
@@ -405,7 +410,7 @@ class Studio:
         )
 
     def pump(self):
-        self.r.after(7 if self.playing or self.seq is not None else 45, self.pump)
+        self.r.after(3 if self.playing or self.seq is not None else 45, self.pump)
         m = self.media
         if not m:
             return
@@ -444,12 +449,16 @@ class Studio:
                 if percent == 100
                 else "分段预览"
             )
-        item = m.latest
+        item = m.take_due()
         if item and item[0] == self.seq and self.frame_seen != item[1]:
             _, frame, i, raw, after, af = item
             if self.playing and m.t0 is None:
                 audio = preview.start_sound(af)
                 m.t0 = time.perf_counter()
+                if os.name == "nt" and not getattr(self, "fast_clock", False):
+                    import ctypes
+
+                    self.fast_clock = ctypes.windll.winmm.timeBeginPeriod(1) == 0
                 self.note(
                     "实时预览   ·   "
                     + m.method
@@ -465,6 +474,10 @@ class Studio:
             if self.playing:
                 self.preview_calls += 1
                 m.metrics.append((time.perf_counter(), frame))
+                if len(m.metrics) >= 30 and len(m.metrics) % 15 == 0:
+                    n = min(60, len(m.metrics) - 1)
+                    fps = n / max(0.01, m.metrics[-1][0] - m.metrics[-1 - n][0])
+                    self.cache_label.config(text=f"{m.method}  ·  {fps:.1f} fps")
             else:
                 self.seq = None
         if self.playing and m.t0 and time.perf_counter() - m.t0 + m.offset >= m.total:

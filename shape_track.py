@@ -98,26 +98,80 @@ def fuse(rows, measurements, fps):
     return rows
 
 
-def soften_pan(affine, size, fps):
-    # Compute the uncovered margin in source space; anticipate peaks rather than
-    # abruptly clipping position at the frame where the crop limit is reached.
-    half = np.asarray(size) / 2
-    lin = affine[:, :, :2]
-    inv = np.linalg.inv(lin)
-    rel = affine[:, :, 2] - half + lin @ half
-    origin = np.einsum("nij,nj->ni", inv, rel)
-    room = np.maximum(0, half - abs(inv) @ half)
-    missing = origin - np.clip(origin, -room, room)
-    if np.max(abs(missing)) < 0.01:
-        return affine
-    radius = max(3, round(0.43 * fps))
+def constrain(L, offset, size, fps, cap, product, edge=False):
+    """Minimize constant zoom, then steer away from impending invalid pixels.
+    All displacements are in source coordinates. The allowed rectangle changes
+    per frame with the estimated scale and rotation.
+    """
+    half = np.asarray(size, float) / 2
+    cap = max(1.0, float(cap))
+    safe = half - np.minimum(1.25, half * (1 - 1 / cap))
+    inv = np.linalg.inv(L)
+    span = np.abs(inv) @ half
+    # If rotation/scale alone cannot fit, continuously attenuate the correction.
+    invalid = (span > safe * cap + 1e-8).any(1)
+    if np.any(invalid):
+        a = L[invalid]
+        blend = np.zeros(len(a))
+        end = np.ones(len(a))
+        eye = np.eye(2)
+        for _ in range(16):
+            mid = (blend + end) / 2
+            trial = eye + mid[:, None, None] * (a - eye)
+            fits = (np.abs(np.linalg.inv(trial)) @ half <= safe * cap).all(1)
+            blend = np.where(fits, mid, blend)
+            end = np.where(fits, end, mid)
+        L[invalid] = eye + blend[:, None, None] * (a - eye)
+        inv = np.linalg.inv(L)
+        span = np.abs(inv) @ half
+    requested = np.einsum("nij,nj->ni", inv, offset)
+    needed = (span / np.maximum(safe - abs(requested), 0.01)).max(axis=1)
+    # Select enough headroom for abrupt excursions but leave deliberate
+    # long camera moves intact. The crop is constant for the entire shot.
+    limit = cap
+    if product:
+        r = max(1, round(0.28 * fps))
+        kernel = np.ones((2 * r + 1, 1), np.uint8)
+        travel = cv.dilate(requested, kernel) - cv.erode(requested, kernel)
+        rapid = np.max((travel * 0.5 + span - safe) / half)
+        limit = min(cap, max(1.26, 1 / max(0.01, 1 - rapid)))
+    z = min(
+        cap, max(1.0, float((span / safe).max()), min(limit, float(np.max(needed))))
+    )
+    bounds = np.maximum(0, safe - span / z)
+    if edge:
+        # Reserve only enough periphery for an orbit. Other profiles remain rigid.
+        shortfall = np.maximum(
+            0.0, np.max(-bounds - requested, 0) - np.min(bounds - requested, 0)
+        )
+        bounds += np.minimum(half * 0.098, shortfall * 0.5 + 0.01)
+    lower, upper = -bounds - requested, bounds - requested
+    if (lower > 0).any() or (upper < 0).any():
+        # Binary search the smallest feasible peak velocity of the correction.
+        # Each sample places a cone constraint on all earlier/later samples.
+        t = np.arange(len(L))[:, None]
 
-    def envelope(d):
-        wide = cv.dilate(np.maximum(0, d), np.ones((radius * 2 + 1, 1), np.uint8))
-        return blur(wide, radius * 0.58)
+        def floor(a, v):
+            return np.maximum(
+                np.maximum.accumulate(a + t * v, axis=0) - t * v,
+                np.maximum.accumulate((a - t * v)[::-1], axis=0)[::-1] + t * v,
+            )
 
-    correction = envelope(missing) - envelope(-missing)
-    # Prefer a small reflected edge over a large visible jump of the subject.
-    correction -= np.clip(correction * 0.87, -half * 0.09, half * 0.09)
-    affine[:, :, 2] -= np.einsum("nij,nj->ni", lin, correction)
-    return affine
+        lo = np.zeros(2)
+        hi = np.ptp(requested, axis=0) + 1
+        for _ in range(14):
+            mid = (hi + lo) * 0.5
+            fits = (floor(lower, mid) <= upper + 1e-8).all(axis=0)
+            lo = np.where(fits, lo, mid)
+            hi = np.where(fits, mid, hi)
+        v = np.maximum(hi * 1.10, (0.2 if edge else 3.5) / fps)
+        l, u = floor(lower, v), -floor(-upper, v)
+        q = np.clip(np.zeros_like(l), l, u)
+        # Smooth the allowed path and project back onto the hard bounds.
+        for factor in (0.32, 0.18, 0.08, 0.035):
+            q = np.clip(blur(q, max(0.65, fps * factor)), l, u)
+        requested = np.clip(requested + q, -bounds, bounds)
+    offset = np.einsum("nij,nj->ni", L, requested)
+    return np.concatenate(
+        [L * z, (half + z * offset - L @ (half * z))[:, :, None]], axis=2
+    ), z

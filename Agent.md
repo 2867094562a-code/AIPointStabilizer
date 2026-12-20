@@ -1,11 +1,12 @@
 # AI Point Stabilizer · Agent 工作指南
 
-这是一个 Windows 本地视频稳定工具。目标是在 4 GB 显存级别的电脑上完成专业点跟踪，同时保持桌面界面轻量。当前是 CPU 预览版。请先阅读 README.md 确认功能边界，不要将设计计划当作已经实现的功能。
+这是一个 Windows 本地视频稳定工具。目标是在 4 GB 显存级别的电脑上完成专业点跟踪，同时保持桌面界面轻量。当前含 Vulkan 快速预览及 CPU 回退。请先阅读 README.md 确认功能边界，不要将设计计划当作已经实现的功能。
 
 ## 文件与职责
 
 | 文件 | 维护范围 |
 | --- | --- |
+| mobile/ | Android Java 测试版，构建、测试见 mobile/README.md |
 | studio.py | 主时间轴直接编辑、预览传输与素材库 |
 | preview.py | 后台 JPEG 代理、声音和插帧显示，禁止从工作线程访问 Tk |
 | shape_track.py | 轮廓融合、旋转缩放趋势、预判裁切边界 |
@@ -25,7 +26,7 @@
 
 ## 在这台电脑上工作
 
-源码位于 E:\AIPointStabilizer，部署副本位于 E:\Apps\AIPointStabilizer-0.4.0。只在源码目录修改代码，工作区的 dist 是可重建产物。部署副本独立于源码，不会随着 git pull 自动改变。当前用户的模型缓存在 %LOCALAPPDATA%\AIPointStabilizer。视频和 .aps 文件归用户所有，发布时排除。
+源码位于 E:\AIPointStabilizer，部署副本位于 E:\Apps\AIPointStabilizer-0.5.0。只在源码目录修改代码，工作区的 dist 是可重建产物。部署副本独立于源码，不会随着 git pull 自动改变。当前用户的模型缓存在 %LOCALAPPDATA%\AIPointStabilizer。视频和 .aps 文件归用户所有，发布时排除。
 
 在 PowerShell 中执行下列命令，首次配置按 README 创建虚拟环境。避免使用全局 Python 中的多份 OpenCV。
 
@@ -62,3 +63,10 @@ git status --short
 ## 0.4 回归要点
 
 使用两个真实项目验证时间轴、拖动节点、配乐波形、卡点和三种插帧模式，检查播放结束、快速切换素材和关闭时的进程释放。时间轴按源时间绘制，播放和声音使用变速后的输出时钟。用成片重新测量目标中心和局部相似变换，不能只测试补偿矩阵本身。
+
+## 0.5 回归要点
+
+1. 先运行 python -m unittest -v。Vulkan 设备可用时，应覆盖快速模型与 GPU 子进程退出后转 CPU。打包后 --check-rife 的 backend 是首次推理的设备，fallback 指人工结束子进程后实际选择的后端。
+2. ncnn 快速预览依赖锁定的 RIFE 4.6 模型节点 164 和 170，输出四通道流和一个待做 sigmoid 的遮罩。导出保留 327 和 332。升级模型需核对形状和取值范围。预览队列不能跨越素材或编辑世代。
+3. 边界测试应同时检查基础裁切、输出画面及外圈映射的单调性，特别留意瓶盖反光和盒身直边。低裁切、商品环绕、盒装防抖为不同选择。用相同剪辑曲线和时段比较成片。
+4. Android 测试使用单独的测试签名，密钥目录 scratch/test-sign 禁止提交，发布 APK 前校验签名。应用内的 API 密钥仅用于当次请求。不要将个人素材、项目、截图、API 凭据或模拟器镜像放入发布包。手机 24 fps 与桌面 60 fps 各自验收。

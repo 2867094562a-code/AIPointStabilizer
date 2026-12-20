@@ -65,7 +65,7 @@ class Optical:
         def move(frame, flow, v):
             m = self.xy - cv.resize(flow, (w, h)) * float(v / self.scale)
             return cv.remap(
-                frame, m, None, cv.INTER_LINEAR, borderMode=cv.BORDER_REFLECT_101
+                frame, m, None, cv.INTER_LINEAR, borderMode=cv.BORDER_REPLICATE
             )
 
         return cv.addWeighted(
@@ -246,7 +246,11 @@ def render(
             if neural_flow:
                 neural_flow.close()
                 if report is not None:
-                    report.update(neural=neural_flow.count, reason=neural_flow.reason)
+                    report.update(
+                        backend=neural_flow.backend,
+                        neural=neural_flow.count,
+                        reason=neural_flow.reason,
+                    )
             has_audio = (
                 sound
                 and not music
