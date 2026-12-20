@@ -18,7 +18,9 @@ from tkinter import ttk
 
 import engine as e
 from engine import cv, np
-from providers import LIMITS, SERVICES, suggest
+import vault
+import batch
+from providers import LIMITS, SERVICES, suggest, complete, validate
 
 BG = "#131519"
 PANEL = "#1d2026"
@@ -71,22 +73,15 @@ from studio import Studio
 import desktop as ui
 
 
-# Tracking selects landmarks. Presets select which motion is compensated.
-PROFILES = {
-    "手持轻稳": (80, 42, 92, 110, False, True, False),
-    "步行强稳": (100, 80, 85, 121, False, True, True),
-    "横移跟拍": (95, 55, 100, 115, False, True, False),
-    "定机位": (100, 85, 0, 122, True, True, True),
-    "低裁切": (72, 38, 100, 106, False, True, False),
-    "商品环绕": (100, 70, 100, 130, True, True, True),
-    "盒装防抖": (100, 70, 100, 126, True, True, True),
-}
+from presets import PROFILES
 
 
 class App(Studio):
     def __init__(self, r):
         self.r = r
-        r.title("AI Point Stabilizer  ·  Windows 0.8")
+        self.retiring = []
+        self.lan_host = self.lan_window = None
+        r.title("AI Point Stabilizer  ·  Windows 0.9")
         r.configure(bg=ui.BG)
         r.minsize(1080, 655)
         r.geometry(
@@ -106,6 +101,11 @@ class App(Studio):
         r.option_add("*Font", "{Microsoft YaHei UI} 10")
         self.path = None
         self.paths = []
+        self.clips = {}
+        self.failures = {}
+        self.batch_title = ""
+        self.span = self.used = None
+        self.quality = tk.IntVar(value=800)
         self.rows = None
         self.mode = 0
         self.view = 2
@@ -114,6 +114,7 @@ class App(Studio):
         self.busy = self.playing = False
         self.jobs = queue.Queue()
         self.saved = {}
+        self.anchor = 0
         self.i = 0
         self.points = []
         self.box = None
@@ -130,6 +131,7 @@ class App(Studio):
                     ("导入视频", self.load),
                     ("打开项目", self.open_project),
                     ("保存项目", self.save),
+                    ("批量分析", self.batch),
                     ("原速稳定导出", self.render),
                 ],
             ),
@@ -150,7 +152,14 @@ class App(Studio):
                     ("跟踪标记", self.overlay),
                 ],
             ),
-            ("设置", [("模型服务", self.api), ("预览声音", self.toggle_audio)]),
+            (
+                "设置",
+                [
+                    ("局域网与 MCP", self.lan),
+                    ("模型服务", self.api),
+                    ("预览声音", self.toggle_audio),
+                ],
+            ),
         ]
         ui.toolbar(self, r, menus)
         self.timeline_init(r)
@@ -186,7 +195,17 @@ class App(Studio):
         except OSError:
             pass
 
+    def lan(self, auto=False):
+        import lanpanel
+
+        lanpanel.open_panel(self, auto)
+
     def close(self):
+        if self.lan_host and not self.lan_host.done.is_set():
+            self.lan_host.stop()
+            self.note("正在关闭局域网服务并清理临时文件")
+            self.r.after(200, self.close)
+            return
         if self.busy:
             self.cancel = True
             self.note("正在停止任务，请稍后关闭")
@@ -196,6 +215,13 @@ class App(Studio):
         self.stop()
         if self.media:
             self.media.close()
+            self.retiring.append(self.media)
+            self.media = None
+        if any(x.worker.is_alive() for x in self.retiring):
+            self.note("正在释放预览进程…")
+            self.r.withdraw()
+            self.r.after(100, self.close)
+            return
         self.r.destroy()
 
     def note(self, s):
@@ -231,10 +257,17 @@ class App(Studio):
         self.r.after(75, self.poll)
         while not self.jobs.empty():
             fn, x = self.jobs.get()
+            if fn == "clip_result":
+                batch.finished(self, x)
+                continue
+            if fn == "batch_title":
+                self.batch_title = x
+                continue
             if fn == "p":
-                self.note(f"处理中  {min(x, 1):.1%}")
+                self.note(f"{self.batch_title}  处理中  {min(x, 1):.1%}")
                 continue
             self.busy = False
+            self.batch_title = ""
             self.start.set(caption="开始分析", style="primary")
             if fn == "error":
                 self.note("已停止")
@@ -249,18 +282,26 @@ class App(Studio):
                 self.note("完成")
                 fn(x)
 
-    def load(self, path=None):
+    def batch(self):
+        batch.panel(self)
+
+    def load(self, path=None, restore=True):
         if self.busy:
             return
         if not path:
-            path = fd.askopenfilename(
+            files = fd.askopenfilenames(
                 filetypes=[
                     ("视频", "*.mp4 *.mkv *.mov *.avi *.webm"),
                     ("所有文件", "*"),
                 ]
             )
+            if len(files) > 1:
+                batch.import_many(self, files)
+                return
+            path = files[0] if files else None
         if not path:
             return
+        batch.remember(self)
         try:
             self.n, self.fps, self.W, self.H = e.probe(path)
         except Exception as ex:
@@ -271,6 +312,7 @@ class App(Studio):
             self.cap.release()
         self.cut = None
         self.path = path
+        self.span = self.used = None
         self.cap = cv.VideoCapture(path)
         self.i = 0
         _, self.f = self.cap.read()
@@ -282,8 +324,13 @@ class App(Studio):
         self.photo = None
         self.stop()
         self.clear()
+        if restore and path in self.clips:
+            d = self.clips[path]
+            if d["n"] == self.n and abs(d["fps"] - self.fps) < 0.001:
+                batch.restore(self, d)
+                return True
         self.show(3 if self.H > self.W else 2)
-        self.note("选择自动防抖、首帧选点或 AI 框选")
+        self.note("拖动时间轴，在任意帧选点或框选，自动双向跟踪")
 
         return True
 
@@ -297,7 +344,8 @@ class App(Studio):
             return
         product = name in ("商品环绕", "盒装防抖")
         if product != (self.mode == 4):
-            self.choose(4 if product else 0)
+            if self.choose(4 if product else 0) is False:
+                return
         self.profile.set(name)
         for k, v in zip(
             ("strength", "smooth", "keep", "zoom", "lock", "rotate", "scale", "crop"),
@@ -309,13 +357,22 @@ class App(Studio):
         if self.rows is not None:
             self.update()
         elif product:
-            self.note("在首帧框选商品主体。透明玻璃瓶请框瓶盖。")
+            self.note("在任意帧框选商品主体。透明玻璃瓶请框瓶盖。")
         else:
             self.note("已应用 " + name + "  ·  点击开始分析")
 
     def choose(self, i):
         if self.busy:
             return
+        self.ensure_kept()
+        if self.mode == i:
+            self.show(0)
+            self.note("已保留目标，可在当前帧重新选取")
+            return
+        if self.rows is not None and not mb.askyesno(
+            "切换跟踪", "切换会重置当前轨迹和手动修正，继续吗？", parent=self.r
+        ):
+            return False
         self.mode = i
         self.profile.set("商品环绕" if i == 4 else "自定义")
         for j, b in enumerate(self.modes):
@@ -343,8 +400,9 @@ class App(Studio):
             return
         self.points = []
         self.box = None
+        self.anchor = self.i
+        self.drag = None
         self.invalidate()
-        self.goto(0)
 
     def undo(self):
         if self.busy:
@@ -363,12 +421,15 @@ class App(Studio):
         self.live = None
         self.keys = {}
         self.rows = self.ms = None
+        self.span = self.used = None
+        if self.path:
+            self.failures.pop(self.path, None)
         self.tracking_info.config(text="")
         self.crop.config(text="")
         self.conf.config(text="")
         s = "\n".join(
             f"●  {i + 1:02}      {x:.1%}   {y:.1%}"
-            for i, (x, y) in enumerate(self.points[:10])
+            for i, (x, y) in enumerate(self.points)
         )
         self.tracklist.config(
             text=s
@@ -377,7 +438,7 @@ class App(Studio):
                 if self.box
                 else [
                     "自动检测画面特征",
-                    "点击首帧",
+                    "在当前帧选点",
                     "点击添加跟踪点",
                     "拖动选择目标",
                     "框选商品或彩色标志",
@@ -403,9 +464,9 @@ class App(Studio):
             or self.rows is None
             or not self.mode
             or self.view != 0
-            or not self.i
+            or self.i == self.anchor
         ):
-            self.note("分析后在原始视图 Shift+点击修正主体中心（首帧除外）")
+            self.note("分析后在原始视图 Shift+点击修正主体中心（参考帧除外）")
             return
         self.stop()
         self.keys[min(self.i, len(self.rows) - 1)] = self.xy(event)
@@ -417,19 +478,42 @@ class App(Studio):
         if not self.path or self.busy:
             return
         self.stop()
+        if not self.ensure_kept():
+            return
         if self.view == 2 and self.rows is not None:
             self.drag = "split"
             self.move(event)
             return
-        if self.i or self.view == 1:
-            self.note("请回到首帧并选择原始视图")
+        self.drag = None
+        if self.view == 1 or (self.view == 3 and self.rows is not None):
+            self.show(0)
+            self.note("已切换原始视图，请在当前帧重新选取")
             return
+        x, y, w, h = self.bounds
+        if not (x <= event.x < x + w and y <= event.y < y + h):
+            return
+        self.drag_frame = self.i
         p = self.xy(event)
         if self.mode in (3, 4):
             self.drag = p
         elif self.mode:
-            self.points = [p] if self.mode == 1 else self.points + [p]
+            if not self.replace_target():
+                return
+            self.points = (
+                [p] if self.mode == 1 or self.anchor != self.i else self.points + [p]
+            )
+            self.anchor = self.i
             self.invalidate()
+
+    def replace_target(self):
+        replacing = self.rows is not None or (
+            self.mode == 2 and self.points and self.anchor != self.i
+        )
+        return not replacing or mb.askyesno(
+            "重新选取",
+            "重新选取将清除已有轨迹和修正。保留轨迹请用 Shift + 单击修正。继续吗？",
+            parent=self.r,
+        )
 
     def move(self, event):
         if not self.drag:
@@ -453,8 +537,21 @@ class App(Studio):
     def release(self, event):
         if isinstance(self.drag, list):
             p = np.array(self.xy(event))
-            self.box = [*np.minimum(p, self.drag), *abs(p - self.drag)]
-            self.invalidate()
+            rect = [*np.minimum(p, self.drag), *abs(p - self.drag)]
+            ratio = min(1, 800 / max(self.W, self.H))
+            if (
+                self.i != self.drag_frame
+                or min(rect[2] * self.W, rect[3] * self.H) * ratio < 11
+            ):
+                self.note("请在同一帧拖出更大的选框，原有选择已保留")
+                self.draw()
+            elif self.replace_target():
+                self.box = rect
+                self.anchor = self.i
+                self.invalidate()
+                self.note(f"参考帧 {self.i} · 点击开始分析，向前和向后跟踪")
+            else:
+                self.draw()
         self.drag = None
 
     def draw(self):
@@ -516,7 +613,7 @@ class App(Studio):
             for pos, s in [(x + 36, "原始"), (x + w - 36, "稳定后")]:
                 ui.rounded(c, pos - 30, y + 8, 60, 25, 12, ui.INK)
                 c.create_text(pos, y + 20, text=s, fill=FG)
-        if self.hud and self.i == 0 and (self.view == 0 or self.ms is None):
+        if self.hud and self.i == self.anchor and (self.view == 0 or self.ms is None):
             for a, b in self.points:
                 self.cross(x + w * a, y + h * b)
             if self.box:
@@ -567,45 +664,70 @@ class App(Studio):
             self.load()
             return
         if self.mode and not (self.points or self.box):
-            self.note("请先在首帧选择目标")
+            self.note("请在任意帧选择目标")
             self.show(0)
-            self.goto(0)
             return
+        span = e.interval(self.cut, self.n, self.fps)
+        if span[1] - span[0] < 2:
+            self.note("保留片段至少需要两帧")
+            return
+        if self.mode and not span[0] <= self.anchor < span[1]:
+            self.seek_in()
+            self.show(0)
+            self.note("原参考帧已裁掉，请在保留片段内重新选取")
+            return
+        width = self.quality.get()
         self.note("正在跟踪…")
 
         def done(res):
-            self.keys = {}
+            self.failures.pop(self.path, None)
             self.rows, self.size = res
+            self.span, self.used = span, width
             self.update()
             self.show(3 if self.H > self.W else 2)
             self.drawtime()
             self.note(
-                f"分析完成  ·  低质量帧 {sum(self.rows[:, 4] < 0.35)}  ·  拖动白线对比"
+                f"分析完成  ·  低质量帧 {sum(self.rows[span[0] : span[1], 4] < 0.35)}  ·  拖动白线对比"
             )
 
         self.job(
             lambda p: e.track(
-                self.path, self.points, self.box, p, product=self.mode == 4
+                self.path,
+                self.points,
+                self.box,
+                p,
+                product=self.mode == 4,
+                anchor=self.anchor,
+                width=width,
+                span=span,
+                cached=self.media.frames,
             ),
             done,
         )
 
     def update(self):
+        self.lock_indicator()
         if self.rows is None:
             return
         self.live = None
         self.adjusted = self.rows.copy()
+        lo, hi = self.span or (0, len(self.rows))
         self.tracking_info.config(
-            text=f"分析帧数       {len(self.rows):,}\n平均质量       {np.mean(self.rows[:, 4]):.1%}\n手动修正       {len(self.keys)} 帧"
+            text=f"分析帧数       {hi - lo:,}\n平均质量       {np.mean(self.rows[lo:hi, 4]):.1%}\n手动修正       {len(self.keys)} 帧"
         )
         if self.keys:
-            ids = sorted(self.keys)
-            delta = (
-                np.array([self.keys[i] for i in ids]) * self.size - self.rows[ids, :2]
+            ids = sorted(set(self.keys) | {self.anchor})
+            delta = np.array(
+                [
+                    np.array(self.keys[i]) * self.size - self.rows[i, :2]
+                    if i != self.anchor
+                    else np.zeros(2)
+                    for i in ids
+                ]
             )
             for j in range(2):
                 self.adjusted[:, j] += np.interp(
-                    np.arange(len(self.rows)), [0] + ids, [0] + list(delta[:, j])
+                    np.arange(len(self.rows)), ids, delta[:, j]
                 )
             self.adjusted[ids, 4] = 1.0
         self.ms, z = e.transforms(
@@ -614,12 +736,23 @@ class App(Studio):
             self.fps,
             product=self.mode == 4,
             profile=self.profile.get(),
+            anchor=self.anchor,
+            span=self.span,
             **{k: v.get() for k, v in self.v.items()},
         )
         self.crop.config(text=f"实际放大  {z:.1%}")
         if self.playing:
             self.request(True)
         self.draw()
+
+    def covered(self, cut):
+        if self.rows is None or not self.span:
+            return True
+        lo, hi = e.interval(cut, self.n, self.fps)
+        if lo < self.span[0] or hi > self.span[1]:
+            self.note("片段超出了已分析范围，请重新分析")
+            return False
+        return True
 
     def export_timeline(self):
         if not self.path or self.busy:
@@ -634,6 +767,8 @@ class App(Studio):
             return
         import copy
 
+        if not self.covered(self.cut):
+            return
         d = copy.deepcopy(self.cut)
         ms = self.ms if self.ms is not None else np.eye(3)[None, :2]
         size = self.size if self.ms is not None else [self.W, self.H]
@@ -668,6 +803,9 @@ class App(Studio):
         if self.ms is None:
             self.note("请先完成分析")
             return
+        if self.span and tuple(self.span) != (0, self.n):
+            self.note("仅分析了保留片段，请使用时间轴导出")
+            return
         out = fd.asksaveasfilename(
             defaultextension=".mp4",
             initialfile=Path(self.path).stem + "_stable.mp4",
@@ -691,6 +829,10 @@ class App(Studio):
             data = dict(
                 cut=self.cut,
                 keys=self.keys,
+                anchor=self.anchor,
+                span=self.span,
+                quality=self.quality.get(),
+                used=self.used,
                 path=self.path,
                 mode=self.mode,
                 profile=self.profile.get(),
@@ -714,7 +856,7 @@ class App(Studio):
             d = json.loads(Path(path).read_text(encoding="utf8"))
             if not Path(d["path"]).is_file():
                 raise ValueError("原视频不存在")
-            if not self.load(d["path"]):
+            if not self.load(d["path"], restore=False):
                 return
             self.saved[self.path] = path
             if d.get("cut"):
@@ -725,6 +867,8 @@ class App(Studio):
             self.clock_update()
             self.choose(d["mode"])
             self.profile.set(d.get("profile", "自定义"))
+            self.anchor = max(0, min(self.n - 1, int(d.get("anchor", 0))))
+            self.quality.set(d.get("quality", 800))
             self.points = d["points"]
             self.box = d["box"]
             self.invalidate()
@@ -734,12 +878,14 @@ class App(Studio):
             if d["rows"]:
                 self.keys = {int(k): v for k, v in d.get("keys", {}).items()}
                 self.rows = np.array(d["rows"])
+                self.span = d.get("span")
+                self.used = d.get("used", 800)
                 self.size = d["size"]
                 self.update()
                 self.drawtime()
             self.show(3 if self.H > self.W else 2)
             if self.cut["start"] > 0:
-                self.request(False, 0)
+                self.seek_in()
             self.note("项目已打开  ·  空格播放，拖动曲线节点，点击波形设置高光")
         except Exception as ex:
             mb.showerror("项目错误", str(ex))
@@ -868,7 +1014,8 @@ class App(Studio):
             btn(row, name, lambda v=v: preset(v))
         label(row, "上下拖动五个节点调整倍率", "right", DIM, 9)
         row = frame(w)
-        label(row, "MiMo", bold=True)
+        service, endpoint, model, saved = self.provider()
+        label(row, service + " · " + model, bold=True)
         visual = tk.BooleanVar(value=False)
         tk.Checkbutton(
             row,
@@ -880,7 +1027,7 @@ class App(Studio):
             activebackground=PANEL,
             activeforeground=FG,
         ).pack(side="left")
-        key = field("Key", "", 14, True)
+        key = field("Key", saved, 14, True)
         goal = field("要求", "突出商品细节", 15)
         message = tk.Label(
             w,
@@ -891,16 +1038,16 @@ class App(Studio):
             height=3,
             anchor="w",
             text=data.get("reason")
-            or "仅向小米发送运动统计和文字要求。视频与声音留在本机，密钥不保存。",
+            or "仅发送运动统计和要求。请核对上方服务商。临时填写的 Key 不会保存。",
         )
         message.pack(fill="x")
         self.editor_status = message
 
         def toggle_vision(*args):
             message.config(
-                text="视觉剪辑将向小米发送最多 9 张长边 512 像素的抽帧、时间码、鼓点及要求。不会上传音频或完整视频。"
+                text="视觉剪辑将向所选模型发送最多 9 张长边 512 像素的抽帧、时间码、鼓点及要求。不会上传音频或完整视频。"
                 if visual.get()
-                else "仅发送运动统计和文字要求。密钥不保存。"
+                else "仅发送运动统计和文字要求。"
             )
 
         visual.trace_add("write", toggle_vision)
@@ -910,8 +1057,8 @@ class App(Studio):
                 return
             token = key.get().strip()
             task = goal.get()
-            if not token:
-                message.config(text="请填写 MiMo API Key")
+            if not token and endpoint.startswith("https://"):
+                message.config(text="请填写 API Key 或在模型服务中保存配置")
                 return
 
             use_visual = visual.get()
@@ -928,13 +1075,16 @@ class App(Studio):
                 if music.get():
                     snap()
 
-            key.set("")
-            message.config(text="MiMo 正在分析运动轨迹…")
+            message.config(text="模型正在分析…")
             self.job(
                 lambda p: (
-                    vision.plan(self.path, token, task, current_beats)
+                    vision.plan(
+                        self.path, token, task, current_beats, model, service, endpoint
+                    )
                     if use_visual
-                    else mimo.recommend(self.adjusted, self.fps, token, task)
+                    else mimo.recommend(
+                        self.adjusted, self.fps, token, task, model, service, endpoint
+                    )
                 ),
                 done,
             )
@@ -1054,6 +1204,9 @@ class App(Studio):
             except ValueError:
                 message.config(text="请填写有效高光时间")
                 return
+            if render and not self.covered(dict(start=a, end=b)):
+                message.config(text="片段超出分析范围，请应用曲线后重新分析")
+                return
             self.cut = dict(
                 music=music.get(),
                 neural=neural.get(),
@@ -1065,7 +1218,11 @@ class App(Studio):
                 full=full.get(),
                 reason=message.cget("text"),
             )
-            self.cut["method"] = "RIFE" if neural.get() else "光流"
+            self.cut["method"] = (
+                "RIFE"
+                if neural.get()
+                else ("采样" if data.get("method") == "采样" else "光流")
+            )
             self.retime_now()
             if render:
                 out = fd.asksaveasfilename(
@@ -1102,6 +1259,7 @@ class App(Studio):
                         use_rife,
                         soundtrack,
                         report,
+                        method=self.cut["method"],
                     ),
                     lambda stats: mb.showinfo(
                         "60 fps 导出完成",
@@ -1119,14 +1277,14 @@ class App(Studio):
         if self.busy:
             return
         w = tk.Toplevel(self.r)
-        w.title("模型服务  /  智能调参")
+        w.title("模型服务")
         w.config(bg=PANEL, padx=18, pady=12)
         w.transient(self.r)
         w.grab_set()
-        label(w, "模型服务   ·   智能调参", "top", FG, 14, True)
+        label(w, "模型服务   ·   调参与 AI 剪辑共用", "top", FG, 14, True)
         label(
             w,
-            "仅发送下方文字和参数定义，不上传视频。密钥仅在此窗口使用。",
+            "保存后由 Windows 当前账户加密。测试和调参只发送文字，可能产生费用。",
             "top",
             DIM,
             9,
@@ -1149,34 +1307,107 @@ class App(Studio):
             )
             entry.pack(side="right")
             fields.append(entry)
+        status = label(w, "", "top", DIM, 9)
+        self.editor_status = status
+        urlvar = w.urlvar = tk.StringVar()
+        fields[0].config(textvariable=urlvar)
+        urlvar.trace_add("write", lambda *_: fields[2].delete(0, "end"))
 
         def load(_=None):
-            for item, val in zip(fields, (*SERVICES[choice.get()], "")):
-                item.delete(0, "end")
-                item.insert(0, val)
+            service = choice.get()
+            try:
+                item = vault.read()["items"].get(service)
+                status.config(
+                    text="已载入本机配置" if item else "修改地址会清空当前输入的密钥"
+                )
+            except Exception:
+                item = None
+                status.config(text="无法读取已保存的配置")
+            for f, value in zip(fields, item or (*SERVICES[service], "")):
+                f.delete(0, "end")
+                f.insert(0, value)
 
         choice.bind("<<ComboboxSelected>>", load)
-        choice.current(0)
+        choice.set(self.provider()[0])
         load()
         fields[3].insert(0, "减少手持抖动，保留横向运镜，最多放大 12%")
 
-        def apply():
-            args = [choice.get()] + [f.get().strip() for f in fields]
+        def apply(action):
+            if self.busy:
+                return
+            name = choice.get()
+            url, model, key, goal = [f.get().strip() for f in fields]
+            try:
+                if action == "forget":
+                    vault.save(name, None)
+                    load()
+                    status.config(text="已清除此服务的本机配置")
+                    return
+                validate(url, model, goal if action == "apply" else "ok")
+                if not key and url.startswith("https://"):
+                    raise ValueError("请填写 API Key")
+                if action == "save":
+                    vault.save(name, [url, model, key])
+                    status.config(text="已保存 · AI 剪辑会使用此配置")
+                    self.note("已保存模型服务 · " + name)
+                    return
+            except ValueError as exc:
+                status.config(text=str(exc)[:75])
+                return
+            except Exception:
+                status.config(text="无法保存配置，请检查系统用户和目录权限")
+                return
 
             def done(params):
+                if action == "test":
+                    self.note("模型连接成功")
+                    if w.winfo_exists():
+                        status.config(text="连接成功 · 点击保存后可在 AI 剪辑中使用")
+                    return
                 for k, v in params.items():
                     self.v[k].set(v)
-                    self.labels[k].config(
-                        text=str(v) + "%"
-                    ) if k in self.labels else None
                 self.update()
-                self.note("模型参数已应用")
+                self.note(
+                    "模型参数已应用"
+                    if self.rows is not None
+                    else "已更新参数，分析视频后查看效果"
+                )
+                if w.winfo_exists():
+                    status.config(text="已应用本次参数 · 如需保留服务配置，请点击保存")
 
-            w.destroy()
-            self.note("等待模型响应…")
-            self.job(lambda p: suggest(*args), done)
+            status.config(text="等待模型响应…")
+            self.job(
+                lambda p: (
+                    complete(name, url, model, key, "请只回复 OK", 64)
+                    if action == "test"
+                    else suggest(name, url, model, key, goal)
+                ),
+                done,
+            )
 
-        btn(w, "发送文字并应用建议", apply, "top", ACC)
+        row = frame(w)
+        for title, action in [
+            ("保存配置", "save"),
+            ("测试连接", "test"),
+            ("发送文字并应用建议", "apply"),
+            ("忘记配置", "forget"),
+        ]:
+            btn(
+                row,
+                title,
+                lambda a=action: apply(a),
+                bg=ACC if action == "save" else GRAY,
+            )
+
+    def provider(self):
+        try:
+            d = vault.read()
+            name = d.get("active")
+            if name in SERVICES and name in d["items"]:
+                return (name, *d["items"][name])
+        except Exception:
+            pass
+        return ("小米 MiMo", *SERVICES["小米 MiMo"], "")
 
 
 if __name__ == "__main__":
@@ -1210,7 +1441,9 @@ if __name__ == "__main__":
     app = App(root)
     root.update_idletasks()
     for path in sys.argv[1:]:
-        if path.lower().endswith(".aps"):
+        if path == "--lan":
+            app.lan(auto=True)
+        elif path.lower().endswith(".aps"):
             app.open_project(path)
         else:
             app.load(path)

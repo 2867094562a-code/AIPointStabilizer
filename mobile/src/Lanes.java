@@ -117,7 +117,7 @@ final class Target extends View {
                 s.setBusy(true);s.note("正在锁定商品…");
                 s.worker.execute(()->{
                     try{
-                        s.product.track(box,false);
+                        s.product.track(box,false,s.anchorIndex);
                         s.runOnUiThread(()->{s.raw=false;s.comparison();s.amount=95;s.setBusy(false);s.select(4);});
                     }catch(Exception ex){s.fail("锁定失败，请重新框选");}
                 });

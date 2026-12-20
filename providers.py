@@ -37,7 +37,7 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
-def suggest(service, url, name, key, question):
+def validate(url, name, question="ok"):
     u = urllib.parse.urlsplit(url)
     if not name.strip() or not question.strip():
         raise ValueError("请填写模型 ID 和需求")
@@ -54,17 +54,49 @@ def suggest(service, url, name, key, question):
         )
     ):
         raise ValueError("请使用 HTTPS 或本地服务地址")
-    claude = service == "Claude"
+
+
+def suggest(service, url, name, key, question):
+    validate(url, name, question)
     prompt = (
         "根据视频防抖要求只返回一个 JSON 对象，整数键 strength 稳定强度0-100、smooth 平滑0-100、keep 保留平滑运镜0-100、zoom 最大放大100-160。需求："
         + question
     )
-    body = {"model": name, "messages": [{"role": "user", "content": prompt}]}
+    _, s = complete(service, url, name, key, prompt, 512)
+    m = re.search(r'\{[^{}]*"strength"[^{}]*\}', s)
+    if not m:
+        raise ValueError("模型没有返回有效参数")
+    result = json.loads(m.group())
+    return {k: max(a, min(b, int(result[k]))) for k, (a, b) in LIMITS.items()}
+
+
+def complete(service, url, name, key, content, limit):
+    validate(url, name)
+    claude = service == "Claude"
+    if claude and isinstance(content, list):
+        parts = []
+        for part in content:
+            if part["type"] == "text":
+                parts.append(part)
+            else:
+                parts.append(
+                    dict(
+                        type="image",
+                        source=dict(
+                            type="base64",
+                            media_type="image/jpeg",
+                            data=part["image_url"]["url"].split(",", 1)[1],
+                        ),
+                    )
+                )
+        content = parts
+    body = {"model": name, "messages": [{"role": "user", "content": content}]}
     headers = {"Content-Type": "application/json"}
     if claude:
         headers.update({"anthropic-version": "2023-06-01", "x-api-key": key})
-        body["max_tokens"] = 512
+        body["max_tokens"] = limit
     elif service == "小米 MiMo":
+        body["max_completion_tokens"] = limit
         headers["api-key"] = key
         body["thinking"] = {"type": "disabled"}
     elif key:
@@ -74,15 +106,11 @@ def suggest(service, url, name, key, question):
         json.dumps(body).encode(),
         headers,
     )
-    with urllib.request.build_opener(NoRedirect).open(req, timeout=60) as r:
+    with urllib.request.build_opener(NoRedirect).open(req, timeout=100) as r:
         data = json.load(r)
     s = (
         data["content"][0]["text"]
         if claude
         else data["choices"][0]["message"]["content"]
     )
-    m = re.search(r'\{[^{}]*"strength"[^{}]*\}', s)
-    if not m:
-        raise ValueError("模型没有返回有效参数")
-    result = json.loads(m.group())
-    return {k: max(a, min(b, int(result[k]))) for k, (a, b) in LIMITS.items()}
+    return data, s

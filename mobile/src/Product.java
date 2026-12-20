@@ -1,7 +1,7 @@
 package studio.aipoint.mobile;
 import java.util.*;
 
-// Tracks the first-frame region using robust local block motion and a color landmark.
+// Tracks from a selectable reference frame using robust local block motion and a color landmark.
 // Per-frame descriptors are compact hue maps, not full RGB video frames.
 final class Product {
     final int w,h;
@@ -82,7 +82,9 @@ final class Product {
         }
         return (low+high+1)*.5;
     }
-    void track(double[] rect,boolean lid){
+    void track(double[] rect,boolean lid){track(rect,lid,0);}
+    void track(double[] rect,boolean lid,int start){
+        if(start<0||start>=hues.size())throw new IllegalArgumentException("参考帧无效");
         roi=rect.clone();
         if(lid&&roi[3]*h>roi[2]*w*.76){
             roi[0]+=roi[2]*.035;roi[2]*=.82;
@@ -91,7 +93,7 @@ final class Product {
         this.lid=lid||roi[2]*w>1.36*roi[3]*h;
         double rw=Math.max(9,roi[2]*w),rh=Math.max(9,roi[3]*h);
         double u=w*(roi[0]+roi[2]/2),v=h*(roi[1]+roi[3]/2);
-        byte[] first=hues.get(0);int[] hist=new int[60];
+        byte[] first=hues.get(start);int[] hist=new int[60];
         for(int y=(int)Math.max(0,v-rh*.45);y<Math.min(h,v+rh*.45);y++)
             for(int x=(int)Math.max(0,u-rw*.45);x<Math.min(w,u+rw*.45);x++){
                 int b=first[y*w+x];if(b>=0)for(int j=-3;j<=3;j++)hist[(b+j+60)%60]++;
@@ -103,12 +105,16 @@ final class Product {
         double ux=color?ref[0]-u:0,uy=color?ref[1]-v:0;
         int n=hues.size(),ok=0;
         centers=new double[n][2];double[] px=new double[1024],py=new double[1024];
-        for(int i=0;i<n;i++){
+        for(int step=0;step<n;step++){
+            boolean reverse=step>=n-start;
+            int i=reverse?n-1-step:start+step;
+            if(step==n-start){u=centers[start][0];v=centers[start][1];}
             int count=0;
-            if(i>0){
-                for(double[] point:matches.get(i)){
-                    if(Math.abs(point[0]+w*.5-u)<rw*.53&&Math.abs(point[1]+h*.5-v)<rh*.53&&count<px.length){
-                        px[count]=point[2];py[count++]=point[3];
+            if(i!=start){
+                for(double[] point:matches.get(reverse?i+1:i)){
+                    double x=point[0]+(reverse?point[2]:0),y=point[1]+(reverse?point[3]:0);
+                    if(Math.abs(x+w*.5-u)<rw*.53&&Math.abs(y+h*.5-v)<rh*.53&&count<px.length){
+                        px[count]=reverse?-point[2]:point[2];py[count++]=reverse?-point[3]:point[3];
                     }
                 }
                 if(count>0){u+=median(px,count);v+=median(py,count);}

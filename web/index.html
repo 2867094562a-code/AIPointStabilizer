@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#09090b">
+<title>AI Point · 局域网</title>
+<link rel="stylesheet" href="/app.css">
+<script defer src="/app.js"></script>
+</head>
+<body>
+<header><div class="brand"><svg viewBox="0 0 24 24" width="30" height="30" aria-hidden="true"><path d="M3 8V4Q3 3 4 3H8M16 3H20Q21 3 21 4V8M21 16V20Q21 21 20 21H16M8 21H4Q3 21 3 20V16"/><circle cx="12" cy="12" r="3.6"/></svg>AI Point</div>
+<span id="online">局域网主机</span>
+<button id="new">＋ 导入</button></header>
+<main>
+<section id="viewer">
+<div id="library" hidden><div class="row"><label for="clips">素材库</label><select id="clips"></select></div>
+<div class="meta"><span id="summary"></span><button id="all">全部分析并导出</button></div></div>
+<div id="stage">
+<div id="empty">
+<svg viewBox="0 0 76 76" width="76" height="76" aria-hidden="true"><rect x="8" y="13" width="60" height="50" rx="12"/><path d="M38 48V27M29 36L38 27L47 36M17 22H19M17 31H19M17 40H19M17 49H19M57 22H59M57 31H59M57 40H59M57 49H59"/></svg>
+<h1>导入视频</h1>
+<p>选择视频或拖到这里，交给电脑处理</p>
+<button class="primary" id="choose">选择视频</button>
+<small>MP4 / MOV　·　最长 120 秒　·　256 MiB 以内</small>
+</div>
+<canvas id="image" hidden aria-label="参考帧，拖动框选跟踪区域"></canvas>
+<input id="file" multiple type="file" accept=".mp4,.mov,video/mp4,video/quicktime" hidden>
+</div>
+<div class="meta"><span id="spec">原片只发送给当前局域网主机</span><button id="reset" hidden>清空标记</button></div>
+<div id="task" hidden>
+<div id="scrub" hidden title="切换参考帧会清空当前标记">
+<div class="meta" id="trim"><label>去头 / 秒 <input id="head" type="number" min="0" step="0.1" value="0"></label><label>去尾 / 秒 <input id="tail" type="number" min="0" step="0.1" value="0"></label><button id="trimAll">应用全部</button></div>
+<div class="meta"><label for="anchor">跟踪参考帧</label><output id="stamp"></output></div>
+<div class="meta"><button id="prev" aria-label="上一帧">−1</button><input type="range" id="anchor" min="0" max="0" value="0" step="1"><button id="next" aria-label="下一帧">+1</button></div>
+</div>
+<div class="meta"><strong id="phase" role="status"></strong><button id="cancel">取消任务</button></div>
+<progress id="bar" max="100" value="0"></progress>
+<a class="primary" id="download" hidden download>下载成片</a>
+<div id="identity"><label for="code">任务 ID</label><input id="code" readonly><button id="copy">复制</button></div>
+<div class="meta"><small>可将任务 ID 发给已连接的 AI</small><button id="remove">删除任务</button></div>
+</div>
+<p id="error" role="alert"></p>
+</section>
+<section id="panel">
+<div class="meta"><h2>防抖设置</h2><span>60 fps</span></div>
+<fieldset id="controls">
+<div class="row"><label for="profile">防抖预设</label><select id="profile">
+<option>手持轻稳</option><option>步行强稳</option><option>横移跟拍</option><option>定机位</option><option>低裁切</option><option>商品环绕</option><option>盒装防抖</option>
+</select></div>
+<div class="row"><label for="quality">跟踪画质</label><select id="quality"><option value="480">快速代理 480</option><option value="800" selected>标准 800</option><option value="1280">精细 1280</option></select></div>
+<div id="modes" class="segment"><button data-mode="auto">全局</button><button data-mode="point">单点</button><button data-mode="multi">多点</button><button data-mode="box">框选</button></div>
+<p id="hint">自动跟踪画面特征，保留自然运镜。</p>
+<div class="row"><label for="strength">稳定强度</label><output id="amount">80%</output></div>
+<input type="range" id="strength" min="0" max="100" value="80">
+<div class="row"><label for="curve">曲线变速</label><select id="curve"><option value="1,1,1,1,1">常速</option><option value="1.2,0.85,0.5,0.85,1.2">中段慢放</option><option value="0.8,1,1.6,1,0.8">中段加速</option><option value="1.5,1.2,1,0.75,0.5">渐慢</option></select></div>
+<div class="row"><label for="sound">声音</label><select id="sound"><option>原声</option><option>静音</option><option>120 BPM</option></select></div>
+<div id="methods" class="segment"><button data-method="采样">采样</button><button data-method="光流" class="on">光流</button><button data-method="RIFE">RIFE</button></div>
+<p id="methodHint">光流补帧 · 兼顾速度和流畅度</p>
+<button class="primary" id="submit" disabled>开始处理</button>
+</fieldset>
+<small>主机导出 H.264 MP4，最长边 1920。任务闲置约 1 小时后清理，关闭服务会清除临时文件。</small>
+</section>
+</main>
+<details><summary>连接 AI 助手 · MCP</summary>
+<p>在支持 Streamable HTTP 的本地 AI 客户端添加以下地址。上传视频后，把任务 ID 发给 AI，即可让它查看首帧、选择防抖参数和导出。请勿将任务 ID 或下载链接分享给无关人员。</p>
+<input id="endpoint" readonly aria-label="MCP 服务地址">
+</details>
+<footer>仅在可信局域网使用　·　HTTP 明文传输　·　无需配对</footer>
+</body></html>

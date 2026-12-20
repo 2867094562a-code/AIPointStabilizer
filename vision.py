@@ -1,10 +1,10 @@
 """Opt-in visual planning. No audio, paths, metadata or project files sent."""
 
-import base64, json, urllib.request
+import base64, json
 import cv2 as cv
 import numpy as np
 import mimo
-from providers import NoRedirect
+from providers import complete
 
 
 def sample(path, n=9):
@@ -26,7 +26,9 @@ def sample(path, n=9):
         cap.release()
 
 
-def plan(path, key, goal="", beats=None):
+def plan(
+    path, key, goal="", beats=None, model=mimo.MODEL, service="小米 MiMo", url=mimo.BASE
+):
     frames = list(sample(path))
     cap = cv.VideoCapture(path)
     duration = cap.get(cv.CAP_PROP_FRAME_COUNT) / cap.get(cv.CAP_PROP_FPS)
@@ -48,20 +50,7 @@ def plan(path, key, goal="", beats=None):
                 ),
             )
         )
-    payload = dict(
-        model=mimo.MODEL,
-        messages=[dict(role="user", content=content)],
-        max_completion_tokens=1200,
-        thinking={"type": "disabled"},
-    )
-    req = urllib.request.Request(
-        mimo.BASE + "/chat/completions",
-        json.dumps(payload).encode(),
-        {"api-key": key.strip(), "Content-Type": "application/json"},
-    )
-    with urllib.request.build_opener(NoRedirect).open(req, timeout=100) as r:
-        data = json.load(r)
-    txt = data["choices"][0]["message"]["content"]
+    data, txt = complete(service, url, model, key, content, 1200)
     d = json.loads(txt[txt.index("{") : txt.rindex("}") + 1])
     a, b, h = map(float, (d["start"], d["end"], d["hero"]))
     v = np.asarray(d["speeds"], float)
@@ -79,6 +68,6 @@ def plan(path, key, goal="", beats=None):
         hero=h,
         speeds=v.clip(0.5, 2).tolist(),
         reason=str(d["reason"])[:200],
-        model=data["model"],
-        tokens=data["usage"]["total_tokens"],
+        model=data.get("model", model),
+        tokens=(data.get("usage") or {}).get("total_tokens", 0),
     )

@@ -46,6 +46,15 @@ public final class Check {
         for(int i=0;i<pixels.length;i++)pixels[i]=r.nextInt(256);
         int[] shifted=new int[pixels.length];System.arraycopy(pixels,0,shifted,4,pixels.length-4);
         m.add(pixels);m.add(shifted);require(Math.abs(m.path.get(1)[0]-4)<.3);
+        Product prod=new Product(144,256);
+        for(int i=0;i<5;i++){
+            java.util.ArrayList<double[]> flow=new java.util.ArrayList<>();
+            for(int j=-2;j<3;j++)flow.add(new double[]{j,0,2,1});
+            prod.add(new int[144*256],flow);
+        }
+        prod.track(new double[]{.25,.25,.5,.5},false,2);
+        require(prod.centers[0][0]==68&&prod.centers[2][0]==72&&prod.centers[4][0]==76);
+        require(prod.centers[0][1]==126&&prod.centers[4][1]==130);
         for(int i=0;i<6;i++){
             double[][] stable=m.solve(i,100);
             require(stable[1][0]<=0&&stable[1][3]>=1&&stable[1][3]<=1.22);

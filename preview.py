@@ -114,8 +114,10 @@ class Preview:
         self.metrics = []
         self.method = ""
         self.request_audio(path)
-        for f in (self.proxy, self.audio_worker, self.run):
+        for f in (self.proxy, self.audio_worker):
             threading.Thread(target=f, daemon=True).start()
+        self.worker = threading.Thread(target=self.run, daemon=False)
+        self.worker.start()
 
     def request_audio(self, key):
         if key and key not in self.samples:

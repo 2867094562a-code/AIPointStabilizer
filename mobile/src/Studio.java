@@ -127,7 +127,7 @@ public final class Studio extends Activity {
         if(which==0)timeline.start=Math.min(t,timeline.end-.2);
         if(which==1)timeline.end=Math.max(t,timeline.start+.2);
         if(which==2){timeline.start=0;timeline.end=ms*.001;Arrays.fill(timeline.speeds,1);}
-        rebuild();note("上下拖动五个节点调速  ·  0.5 到 2 倍");
+        rebuild();jump(timeline.start);note("上下拖动五个节点调速  ·  0.5 到 2 倍");
     }
     void chooseMusic(int kind){
         if(busy||timeline==null)return;
@@ -136,17 +136,28 @@ public final class Studio extends Activity {
         song=kind==1?groove:null;
         rebuild();if(song!=null)sync();else note("使用片段原声");
     }
+    int anchorIndex,proxyEdge=256;
     void editBox(){
         if(busy||!ready||product==null)return;
-        pause();jump(0);
+        pause();
         if(overlay.drawing){
             overlay.drawing=false;raw=false;comparison();
             select(mode);return;
         }
+        double[] stamps=motion.stamps;
+        double u=(position<timeline.start||position>=timeline.end?timeline.start:position)*1000/ms;
+        anchorIndex=-1;
+        for(int i=0;i<stamps.length;i++){
+            double time=stamps[i]*ms*.001;
+            if(time+1e-7<timeline.start||time>=timeline.end)continue;
+            if(anchorIndex<0||Math.abs(stamps[i]-u)<Math.abs(stamps[anchorIndex]-u))anchorIndex=i;
+        }
+        if(anchorIndex<0){note("片段过短，找不到参考帧");return;}
+        jump(stamps[anchorIndex]*ms*.001);
         raw=true;comparison();overlay.drawing=true;
         overlay.x=overlay.y=overlay.ax=overlay.ay=0;
         roi.setText("取消框选");screen.refresh();apply();
-        note("首帧拖框选商品，玻璃瓶请框住瓶盖");
+        note("当前帧拖框选商品，玻璃瓶请框住瓶盖");
     }
     void play(){
         if(!ready||busy||overlay.drawing||timeline==null)return;
@@ -267,7 +278,7 @@ public final class Studio extends Activity {
     void showPlan(Advisor a){
         if(isFinishing()||isDestroyed())return;
         setBusy(false);note("AI 方案已生成，确认后应用");
-        String txt=a.why+String.format(Locale.US,"\n\n%s  ·  %d%%    %s\n剪辑 %.2f – %.2f s     高光 %.2f s\n速度 %s\n%s",Motion.MODES[a.mode],a.strength,a.box==null?"":"锁定商品",a.start,a.end,a.hero,Arrays.toString(a.speeds),song==null?"套用内置 120 BPM 配乐并卡点":"按所选配乐卡点");
+        String txt=a.why+String.format(Locale.US,"\n\n%s  ·  %d%%    %s\n剪辑 %.2f – %.2f s     高光 %.2f s\n速度 %s\n%s",Motion.MODES[a.mode],a.strength,product.centers!=null?"保留已有锁定":a.box==null?"":"使用 AI 商品框",a.start,a.end,a.hero,Arrays.toString(a.speeds),song==null?"套用内置 120 BPM 配乐并卡点":"按所选配乐卡点");
         Sheet sheet=new Sheet(a.product+" · AI 方案");
         sheet.detail(txt);
         sheet.action("应用方案",true,()->{
@@ -275,8 +286,7 @@ public final class Studio extends Activity {
             overlay.drawing=false;
             amount=a.strength;raw=false;comparison();
             timeline.start=a.start;timeline.end=a.end;timeline.hero=a.hero;timeline.speeds=a.speeds.clone();
-            product.centers=null;
-            if(a.box!=null){
+            if(a.box!=null && product.centers==null){
                 boolean lid=a.product.matches(".*[瓶罐盖].*");
                 setBusy(true);note("正在锁定商品…");
                 worker.execute(()->{
@@ -353,6 +363,23 @@ public final class Studio extends Activity {
         hint.setTextColor(DIM);hint.setTextSize(13);hint.setGravity(Gravity.CENTER);welcome.addView(hint);
         LinearLayout action=row(welcome,80);action.setGravity(Gravity.CENTER);
         Button pick=button(action,"选择视频",ACC,v->pick());fixed(pick,138,42);pick.setBackground(round(ACC,22));pick.setTextSize(16);
+        LinearLayout proxyRow=row(welcome,41);
+        Button proxy=button(proxyRow,"跟踪代理  ·  标准 256 ▾",0,null);proxy.setTextColor(BLUE);
+        proxy.setOnClickListener(v->{
+            Sheet sheet=new Sheet("跟踪代理");
+            sheet.detail("对下一次导入生效，导出仍使用原片。手机端使用较小的代理尺寸，电脑高精度跟踪请用局域网网页。");
+            String[] names={"快速 192","标准 256","精细 384"};
+            int[] sizes={192,256,384};
+            for(int i=0;i<3;i++){final int k=i;
+                sheet.action(names[k],proxyEdge==sizes[k],()->{
+                    proxyEdge=sizes[k];proxy.setText("跟踪代理  ·  "+names[k]+" ▾");
+                    title.setText("代理 "+proxyEdge+" ▾");
+                });
+            }
+            sheet.show();
+        });
+        title.setOnClickListener(v->{if(!busy)proxy.performClick();});
+        title.setText("代理 256 ▾");
         welcome.setOnClickListener(v->pick());
         tools=new LinearLayout(this);tools.setOrientation(LinearLayout.VERTICAL);
         root.addView(tools,new LinearLayout.LayoutParams(-1,-2));
@@ -565,31 +592,69 @@ public final class Studio extends Activity {
         key.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
         key.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_PASSWORD);
         CheckBox see=new CheckBox(this);see.setText("发送 7 张缩略图，识别商品与镜头");panel.addView(see);
+        ModelStore store=new ModelStore(this);
+        TextView info=new TextView(this);info.setTextColor(DIM);panel.addView(info);
+        base.addTextChangedListener(new android.text.TextWatcher(){
+            public void afterTextChanged(android.text.Editable e){key.setText("");}
+            public void beforeTextChanged(CharSequence s,int start,int count,int after){}
+            public void onTextChanged(CharSequence s,int start,int before,int count){}
+        });
+        choice.setSelection(store.active());
         choice.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener(){
             public void onItemSelected(AdapterView<?> parent,View v,int i,long id){
-                base.setText(Advisor.bases[i]);model.setText(Advisor.models[i]);key.setText("");
                 base.setEnabled(i==4);see.setChecked(false);see.setEnabled(i!=3);
+                try{
+                    String[] saved=store.load(i);
+                    base.setText(saved[0]);model.setText(saved[1]);key.setText(saved[2]);
+                    info.setText("保存使用本机密钥库。默认只发统计，勾选后发送画面，可能产生费用。");
+                }catch(Exception ex){
+                    base.setText(Advisor.bases[i]);model.setText(Advisor.models[i]);key.setText("");
+                    info.setText("无法解密，请重新填写并保存");
+                }
             }
             public void onNothingSelected(AdapterView<?> parent){}
         });
-        TextView info=new TextView(this);info.setText("勾选上方选项才会发送画面。默认只发时长与运动统计。请核对地址和模型，服务商可能收费。");panel.addView(info);
-        Sheet sheet=new Sheet("AI 防抖与剪辑");sheet.body.addView(panel);
-        sheet.action("发送分析",true,()->{
-                String address=base.getText().toString().trim(),name=model.getText().toString().trim(),secret=key.getText().toString().trim();
-                key.setText("");boolean visual=see.isChecked();
-                if(secret.isEmpty()||address.isEmpty()||name.isEmpty()){note("请填写地址、模型和 API Key");return;}
-                setBusy(true);note("正在请求防抖建议…");
-                worker.execute(()->{
-                    MediaMetadataRetriever r=new MediaMetadataRetriever();
-                    try{
-                        if(visual)r.setDataSource(this,src);
-                        Advisor a=Advisor.ask(address,name,secret,motion,visual?r:null,ms);
-                        runOnUiThread(()->showPlan(a));
-                    }catch(Exception e){
-                        String why=e.getMessage();
-                        fail(why!=null&&why.matches("HTTP [0-9]{3}")?why+"  请核对密钥和模型":"请求未完成，请检查网络、模型和返回格式");
-                    }finally{try{r.release();}catch(Exception ignored){}}
-                });
-            });sheet.show();
+        key.setHint("API Key");
+        Sheet sheet=new Sheet("模型服务与 AI 剪辑");sheet.body.addView(panel);
+        LinearLayout actions=row(sheet.body,48);
+        button(actions,"保存配置",0xff303033,v->{
+            String address=base.getText().toString().trim(),name=model.getText().toString().trim(),secret=key.getText().toString().trim();
+            try{
+                if(secret.isEmpty()||name.isEmpty()){info.setText("请填写模型和 API Key");return;}
+                Advisor.endpoint(address);
+                store.save(choice.getSelectedItemPosition(),address,name,secret);
+                info.setText("已加密保存，下次自动载入");
+            }catch(Exception ex){info.setText("保存失败，请检查 HTTPS 地址与系统密钥库");}
+        });
+        button(actions,"忘记配置",0xff303033,v->{
+            int i=choice.getSelectedItemPosition();
+            store.forget(i);base.setText(Advisor.bases[i]);model.setText(Advisor.models[i]);key.setText("");info.setText("已清除此服务的本机配置");
+        });
+        button(row(sheet.body,53),"发送分析",ACC,v->{
+            String address=base.getText().toString().trim(),name=model.getText().toString().trim(),secret=key.getText().toString().trim();
+            boolean visual=see.isChecked();
+            if(secret.isEmpty()||address.isEmpty()||name.isEmpty()){info.setText("请填写地址、模型和 API Key");return;}
+            try{Advisor.endpoint(address);}catch(Exception ex){info.setText("请检查 HTTPS 地址");return;}
+            if(busy)return;
+            setBusy(true);info.setText("正在请求模型建议…");note("正在请求模型建议…");
+            worker.execute(()->{
+                MediaMetadataRetriever r=new MediaMetadataRetriever();
+                try{
+                    if(visual)r.setDataSource(this,src);
+                    Advisor a=Advisor.ask(address,name,secret,motion,visual?r:null,ms);
+                    runOnUiThread(()->{
+                        if(isDestroyed())return;
+                        setBusy(false);
+                        if(!sheet.dialog.isShowing()){note("已关闭建议窗口");return;}
+                        sheet.dialog.dismiss();showPlan(a);
+                    });
+                }catch(Exception e){
+                    String why=e.getMessage();
+                    String msg=why!=null&&why.matches("HTTP [0-9]{3}")?why+" 请核对密钥和模型":"请求未完成，请检查网络、模型和返回格式";
+                    runOnUiThread(()->{if(!isDestroyed()){setBusy(false);info.setText(msg);note(msg);}});
+                }finally{try{r.release();}catch(Exception ignored){}}
+            });
+        });
+        sheet.show();
     }
 }

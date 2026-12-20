@@ -85,9 +85,13 @@ final class Advisor {
         else req.put("max_tokens",1000);
         return req;
     }
-    static Advisor ask(String base,String model,String key,Motion motion,MediaMetadataRetriever frames,int duration) throws Exception {
+    static URL endpoint(String base)throws Exception{
         URL url=new URL(base.replaceAll("/+$","")+"/chat/completions");
         if(!url.getProtocol().equals("https")||url.getUserInfo()!=null||url.getHost().isEmpty()||url.getQuery()!=null||url.getRef()!=null)throw new IOException("请检查 HTTPS 地址");
+        return url;
+    }
+    static Advisor ask(String base,String model,String key,Motion motion,MediaMetadataRetriever frames,int duration) throws Exception {
+        URL url=endpoint(base);
         JSONObject req=build(model,motion,frames,duration);
         HttpsURLConnection con=(HttpsURLConnection)url.openConnection();
         try{

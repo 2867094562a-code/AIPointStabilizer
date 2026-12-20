@@ -36,6 +36,9 @@ class Studio:
             label.config(text=f"{var.get()}%")
 
         def slide(ev):
+            if var is self.v.get("keep") and self.v["lock"].get():
+                self.note("开启位置锁定时，运镜保留暂停使用")
+                return
             var.set(
                 round(
                     low
@@ -49,6 +52,18 @@ class Studio:
         bar.bind("<Configure>", redraw)
         for k in ("<Button-1>", "<B1-Motion>"):
             bar.bind(k, slide)
+
+        return bar
+
+    def lock_indicator(self, *args):
+        locked = self.v["lock"].get()
+        self.keep_bar.config(
+            state="disabled" if locked else "normal",
+            cursor="arrow" if locked else "hand2",
+        )
+        self.keep_title.config(
+            text="已锁定位置" if locked else "运镜保留", fg=ui.DIM if locked else ui.FG
+        )
 
     def timeline_init(self, r):
         self.media = None
@@ -97,7 +112,9 @@ class Studio:
         idx = int(self.shelf.canvasy(ev.y) // 80)
         if 0 <= idx < len(self.paths) and self.paths[idx] != self.path:
             p = self.paths[idx]
-            if p in self.saved:
+            if p in self.clips:
+                self.load(p)
+            elif p in self.saved:
                 self.open_project(self.saved[p])
             else:
                 self.load(p)
@@ -121,6 +138,15 @@ class Studio:
             y = 80 * j
             thumb, wh, dt = self.thumbs[p]
             active = p == self.path
+            if p in self.clips and not active:
+                import batch
+
+                d = self.clips[p]
+                dt = f"{d['cut']['start']:.1f}–{d['cut']['end']:.1f}s · {batch.status(d)}"
+            elif active and self.cut:
+                dt = f"{self.cut['start']:.1f}–{self.cut['end']:.1f}s · " + (
+                    "已分析" if self.rows is not None else "编辑中"
+                )
             ui.rounded(
                 c,
                 1,
@@ -150,6 +176,9 @@ class Studio:
     def media_init(self):
         if self.media:
             self.media.close()
+            self.retiring = [x for x in self.retiring if x.worker.is_alive()] + [
+                self.media
+            ]
         self.live = None
         self.fullstrip = None
         self.render_at = 0
@@ -231,6 +260,8 @@ class Studio:
         if not d["start"] < d["hero"] < d["end"]:
             d["hero"] = (d["start"] + d["end"]) / 2
         self.retime_now()
+        self.seek_in()
+        self.refresh_library()
 
     def reset_speed(self):
         if not self.path:
@@ -345,7 +376,26 @@ class Studio:
         self.playing = False
         self.pb.set(icon="play")
 
-    def goto(self, i):
+    def seek_in(self):
+        if not self.path:
+            return
+        from engine import interval
+
+        self.goto(interval(self.cut, self.n, self.fps)[0], exact=True)
+
+    def ensure_kept(self):
+        if not self.path:
+            return True
+        from engine import interval
+
+        lo, hi = interval(self.cut, self.n, self.fps)
+        if lo <= self.i < hi:
+            return True
+        self.seek_in()
+        self.note("已定位到保留片段的入点，请在当前帧选取目标")
+        return False
+
+    def goto(self, i, exact=False):
         if not self.path:
             return
         self.stop()
@@ -361,7 +411,7 @@ class Studio:
             self.live = None
             self.draw()
             self.playhead()
-        elif self.cut["start"] <= i / self.fps < self.cut["end"]:
+        elif not exact and self.cut["start"] <= i / self.fps < self.cut["end"]:
             self.request(False)
         else:
             self.cap.set(1, i)
@@ -678,6 +728,8 @@ class Studio:
             if not d["start"] < d["hero"] < d["end"]:
                 d["hero"] = (d["start"] + d["end"]) / 2
             self.drawtime()
+            self.seek_in()
+            self.refresh_library()
         self.handle = None
         if self.resume:
             self.request(True)

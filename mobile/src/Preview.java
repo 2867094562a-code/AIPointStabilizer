@@ -44,7 +44,7 @@ final class Preview extends View {
                 if(Thread.currentThread().isInterrupted())throw new InterruptedException();
                 long us=clip.pts[i];
                 if(i==0){
-                    Bitmap sample=reader.getScaledFrameAtTime(us,MediaMetadataRetriever.OPTION_CLOSEST,256,256);
+                    Bitmap sample=reader.getScaledFrameAtTime(us,MediaMetadataRetriever.OPTION_CLOSEST,s.proxyEdge,s.proxyEdge);
                     if(sample==null)throw new IOException("无法读取视频");
                     int w=sample.getWidth(),h=sample.getHeight();
                     if(Math.min(w,h)<48)throw new IOException("画面太窄");

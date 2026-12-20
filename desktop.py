@@ -587,12 +587,13 @@ def toolbar(app, root, menus):
         radius=18,
         height=36,
     )
+    app.lan_btn = action(top, "局域网", app.lan, 80, "right", kind="link")
     action(top, "模型服务", app.api, 99, "right", 5, icon="sliders")
     action(
         top, "导入视频", app.load, 100, "right", 5, icon="plus", kind="link", size=14
     )
     st = row(root, 28, BG, side="bottom", padx=18)
-    text(st, "●   本地模式", GREEN, 12)
+    app.network_label = text(st, "●   本地模式", GREEN, 12)
     app.cache_label = text(st, "GPU 自动  ·  轻量预览", DIM, 12)
     app.cache_label.pack_configure(padx=18)
     app.info = text(st, "", DIM, 12, side="right")
@@ -631,6 +632,7 @@ def sidebar(app, parent):
     app.count = text(header, "0", DIM, 13)
     app.count.pack_configure(padx=9)
     action(header, "", app.load, 30, "right", kind="link", icon="plus", tip="导入视频")
+    action(header, "批量分析", app.batch, 80, "right", kind="accent", height=29)
     buttons = row(panel, 43, side="bottom")
     action(buttons, "打开项目", app.open_project, 101, kind="quiet", icon="folder")
     action(buttons, "保存项目", app.save, 101, "right", kind="quiet", icon="save")
@@ -716,6 +718,32 @@ def inspector(app, parent, profiles, limits):
     app.profile.trace_add("write", lambda *_: picker.set(caption=app.profile.get()))
     heading = row(body, 30)
     text(heading, "跟踪方式", DIM, 12)
+    import batch
+
+    quality_menu = tk.Menu(heading, tearoff=False, bg=PANEL, fg=FG)
+
+    def quality_popup():
+        quality_menu.tk_popup(
+            quality_btn.winfo_rootx(),
+            quality_btn.winfo_rooty() + quality_btn.winfo_height(),
+        )
+
+    quality_btn = action(
+        heading,
+        batch.QUALITY[app.quality.get()],
+        quality_popup,
+        134,
+        "right",
+        kind="accent",
+        height=28,
+        icon="down",
+        tip="选择跟踪代理分辨率，导出读取原片",
+    )
+    for scale, name in batch.QUALITY.items():
+        quality_menu.add_command(label=name, command=lambda s=scale: app.quality.set(s))
+    app.quality.trace_add(
+        "write", lambda *_: quality_btn.set(caption=batch.QUALITY[app.quality.get()])
+    )
     tools = row(body, 69)
     app.modes = []
     for i, (caption, glyph, tip) in enumerate(
@@ -752,11 +780,13 @@ def inspector(app, parent, profiles, limits):
     ]:
         line = row(body, 40)
         app.parameters.append(line)
-        text(line, name, size=13)
+        title = text(line, name, size=13)
         value = text(line, str(val) + "%", BLUE, 13, side="right", width=5, anchor="e")
         app.labels[k] = value
         var = app.v[k] = tk.IntVar(value=val)
-        app.slider(line, var, *limits[k], value)
+        bar = app.slider(line, var, *limits[k], value)
+        if k == "keep":
+            app.keep_bar, app.keep_title = bar, title
     separator = rule(body, 9)
     app.toggles = []
     for j, (k, name, default) in enumerate(
@@ -770,6 +800,8 @@ def inspector(app, parent, profiles, limits):
         if not j % 2:
             line = row(body, 37)
         var = app.v[k] = tk.BooleanVar(value=default)
+        if k == "lock":
+            var.trace_add("write", app.lock_indicator)
         switch = Toggle(line, name, var, app.update)
         switch.pack(
             side="left", fill="x", expand=True, padx=(0, 8) if not j % 2 else (8, 0)

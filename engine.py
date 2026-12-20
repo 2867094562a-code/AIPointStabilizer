@@ -1,6 +1,7 @@
 """Streaming similarity tracking. Coordinates in normalized screen space at the UI boundary."""
 
 import hashlib
+import itertools
 import os
 import shutil
 import subprocess
@@ -79,8 +80,143 @@ def fit(p, q):
     return M, len(p)
 
 
-def track(path, points, box, progress=lambda x: None, width=800, product=False):
+def _frames(cap, w, h, start, back, low):
+    # Decode forward within bounded blocks. Avoid seeking once per reversed frame.
+    def read():
+        ok, f = cap.read()
+        if ok:
+            return cv.resize(f, (w, h), interpolation=cv.INTER_AREA)
+
+    if not back:
+        if start and not cap.set(cv.CAP_PROP_POS_FRAMES, start):
+            raise ValueError("无法定位跟踪帧")
+        while (f := read()) is not None:
+            yield f
+        return
+    block = max(2, min(64, 48 * 1024**2 // (w * h * 3)))
+    end = start + 1
+    while end > low:
+        begin = max(low, end - block)
+        if not cap.set(cv.CAP_PROP_POS_FRAMES, begin):
+            raise ValueError("无法定位跟踪帧")
+        buf = [read() for _ in range(begin, end)]
+        if any(f is None for f in buf):
+            raise ValueError("回溯解码失败，请检查原片")
+        yield from reversed(buf)
+        end = begin
+
+
+def interval(cut, n, fps):
+    lo = max(0, min(n - 1, round(cut["start"] * fps)))
+    hi = min(n, max(lo + 1, round(cut["end"] * fps)))
+    return lo, hi
+
+
+def track(
+    path,
+    points,
+    box,
+    progress=lambda x: None,
+    width=800,
+    product=False,
+    anchor=0,
+    span=None,
+    cached=None,
+):
     n, fps, W, H = probe(path)
+    lo, hi = span or (0, n)
+    if not 0 <= lo < hi <= n:
+        raise ValueError("片段范围错误")
+    if not (points or box):
+        anchor = lo
+    if not lo <= anchor < hi:
+        raise ValueError("请在保留片段内重新选取目标")
+    if width == 480:
+        # Only persist a temporary low-resolution copy of the retained frames.
+        with tempfile.TemporaryDirectory(prefix="ai-point-proxy-") as folder:
+            proxy = str(Path(folder) / "proxy.avi")
+            k = min(1, 480 / max(W, H))
+            size = tuple(max(2, 2 * round(d * k / 2)) for d in (W, H))
+            out = cv.VideoWriter(proxy, cv.VideoWriter_fourcc(*"MJPG"), fps, size)
+            if not out.isOpened():
+                raise ValueError("无法创建跟踪代理")
+            use_cache = cached is not None and len(cached) >= hi
+            cap = None if use_cache else cv.VideoCapture(path)
+            try:
+                if cap is not None and lo and not cap.set(1, lo):
+                    raise ValueError("无法定位代理入点")
+                for i in range(lo, hi):
+                    frame = (
+                        cv.imdecode(cached[i], cv.IMREAD_COLOR)
+                        if use_cache
+                        else cap.read()[1]
+                    )
+                    if frame is None:
+                        raise ValueError("生成代理时读取失败")
+                    out.write(cv.resize(frame, size, interpolation=cv.INTER_AREA))
+                    if (i - lo) % 4 == 0:
+                        progress(0.25 * (i - lo) / (hi - lo))
+            finally:
+                out.release()
+                if cap is not None:
+                    cap.release()
+            rows, size = track(
+                proxy,
+                points,
+                box,
+                lambda x: progress(0.25 + 0.75 * x),
+                800,
+                product,
+                anchor - lo,
+            )
+            if len(rows) != hi - lo:
+                raise ValueError("代理帧数不完整，请检查磁盘空间")
+    else:
+        refine = product and box and box[3] * H > box[2] * W
+        rate = 0.72 if refine else 1
+        split = (anchor - lo + 1) / (hi - lo + 1) if anchor > lo else 0
+        meta = (fps, W, H, lo, hi)
+        if anchor > lo:
+            left, _ = _pass(
+                path,
+                points,
+                box,
+                lambda v: progress(v * split * rate),
+                width,
+                product,
+                anchor,
+                True,
+                meta,
+            )
+        rows, size = _pass(
+            path,
+            points,
+            box,
+            lambda v: progress((split + v * (1 - split)) * rate),
+            width,
+            product,
+            anchor,
+            False,
+            meta,
+        )
+        if anchor > lo:
+            left[:, :4] += rows[0, :4] - left[0, :4]
+            rows = np.vstack((left[:0:-1], rows))
+        if refine and len(rows) > 12:
+            refine_body(path, rows, size, fps, np.array(box[2:]) * size, progress, lo)
+    progress(1)
+    # Keep source-frame indices for playback, edits and export. Excluded frames
+    # are identity transforms and never contribute to smoothing or auto crop.
+    if len(rows) != hi - lo:
+        raise ValueError("片段帧数不完整，请检查视频")
+    if lo or hi < n:
+        rows = np.pad(rows, ((lo, n - hi), (0, 0)), mode="constant")
+    return rows, size
+
+
+def _pass(path, points, box, progress, width, product, start, back, meta):
+    fps, W, H, lo, hi = meta
+    n = start - lo + 1 if back else hi - start
     w = max(1, round(W * min(1, width / max(W, H))))
     h = max(1, round(w * H / W))
     c = cv.VideoCapture(path)
@@ -95,13 +231,8 @@ def track(path, points, box, progress=lambda x: None, width=800, product=False):
     corrections = []
     outlines = []
     depth_steps = []
-    refine = bool(product and box and box[3] * h > box[2] * w)
     try:
-        while True:
-            ok, f = c.read()
-            if not ok:
-                break
-            f = cv.resize(f, (w, h), interpolation=cv.INTER_AREA)
+        for f in itertools.islice(_frames(c, w, h, start, back, lo), n):
             g = cv.cvtColor(f, cv.COLOR_BGR2GRAY)
             score = 1.0
             adj = np.zeros(2)
@@ -204,7 +335,7 @@ def track(path, points, box, progress=lambda x: None, width=800, product=False):
                 ]
             )
             if len(rows) % 4 == 0:
-                progress(len(rows) / n * (0.72 if refine else 1))
+                progress(len(rows) / n)
         if len(rows) < max(1, n - 1):
             raise ValueError("视频提前结束，请先转为恒定帧率 MP4")
         rows = np.array(rows)
@@ -226,15 +357,12 @@ def track(path, points, box, progress=lambda x: None, width=800, product=False):
                 )
                 residual = depth - rows[:, 3]
                 rows[:, 3] += residual - blur(residual, max(1, fps * 0.25))
-            if refine and len(rows) > 12:
-                c.release()
-                refine_body(path, rows, [w, h], fps, region.wh, progress)
         return rows, [w, h]
     finally:
         c.release()
 
 
-def refine_body(path, rows, size, fps, wh, progress):
+def refine_body(path, rows, size, fps, wh, progress, start=0):
     """Estimate residual scale and roll on a stabilized proxy for tall products."""
     from shape_track import blur
 
@@ -244,6 +372,8 @@ def refine_body(path, rows, size, fps, wh, progress):
     motion = np.zeros((len(rows), 2))
     cap = cv.VideoCapture(path)
     try:
+        if start and not cap.set(1, start):
+            return
         for i, m in enumerate(ms):
             ok, bgr = cap.read()
             if not ok:
@@ -298,7 +428,30 @@ def transforms(
     crop=True,
     product=False,
     profile="",
+    anchor=0,
+    span=None,
 ):
+    if span and tuple(span) != (0, len(rows)):
+        lo, hi = span
+        data, z = transforms(
+            rows[lo:hi],
+            size,
+            fps,
+            strength,
+            smooth,
+            keep,
+            zoom,
+            lock,
+            rotate,
+            scale,
+            crop,
+            product,
+            profile,
+            max(0, anchor - lo),
+        )
+        full = np.tile(np.eye(3)[:2], (len(rows), 1, 1))
+        full[lo:hi] = data
+        return full, z
     x = rows[:, :4].copy()
     x[:, 2] = np.unwrap(x[:, 2])
     # Isolated low confidence frames are interpolated before filtering.
@@ -310,7 +463,9 @@ def transforms(
     y = cv.GaussianBlur(
         x, (1, 2 * int(3 * sigma) + 1), sigma, borderType=cv.BORDER_REPLICATE
     )
-    target = x[0] if lock else y * keep / 100 + x[0] * (1 - keep / 100)
+    target = (
+        x[min(anchor, len(x) - 1)] if lock else y * keep / 100 + x[0] * (1 - keep / 100)
+    )
     if product and lock:
         target = target.copy()
         target[:2] = (x[:, :2].max(0) + x[:, :2].min(0)) / 2
