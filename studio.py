@@ -7,32 +7,8 @@ import numpy as np
 import cv2 as cv
 import preview, rhythm, retime
 
-BG = "#141519"
-PANEL = "#1d1e23"
-GRAY = "#303138"
-FG = "#f1f2f6"
-DIM = "#a8acbc"
-ACC = "#7765df"
-GREEN = "#4de6ad"
-
-
-def button(p, s, fn, side="left", bg=PANEL):
-    b = tk.Button(
-        p,
-        text=s,
-        command=fn,
-        bg=bg,
-        fg=FG,
-        activebackground=ACC,
-        activeforeground=FG,
-        font=("Microsoft YaHei UI", 9),
-        bd=0,
-        padx=9,
-        pady=4,
-        cursor="hand2",
-    )
-    b.pack(side=side, padx=2, pady=3)
-    return b
+import desktop as ui
+from desktop import FG, DIM, ACC, BLUE, GRAY, PANEL, GREEN
 
 
 def photo(bgr):
@@ -46,7 +22,7 @@ def stamp(seconds):
 class Studio:
     def slider(self, parent, var, low, high, label):
         bar = tk.Canvas(
-            parent, height=24, width=96, bg=PANEL, highlightthickness=0, cursor="hand2"
+            parent, height=24, width=70, bg=PANEL, highlightthickness=0, cursor="hand2"
         )
         bar.pack(fill="x", expand=True, padx=3)
 
@@ -55,8 +31,8 @@ class Studio:
             x = 6 + (w - 12) * (var.get() - low) / (high - low)
             bar.delete("all")
             bar.create_line(6, 12, w - 6, 12, fill="#41424b", width=4, capstyle="round")
-            bar.create_line(6, 12, x, 12, fill="#9987ff", width=4, capstyle="round")
-            bar.create_oval(x - 5, 7, x + 5, 17, fill="white", outline="#e1d9ff")
+            bar.create_line(6, 12, x, 12, fill=ACC, width=4, capstyle="round")
+            ui.surface(bar, x - 6, 6, 12, 12, 6, FG)
             label.config(text=f"{var.get()}%")
 
         def slide(ev):
@@ -89,7 +65,7 @@ class Studio:
         self.hud = True
         self.fullstrip = None
         self.timeline = tk.Canvas(
-            r, bg="#1c1d22", height=202, highlightthickness=0, cursor="crosshair"
+            r, bg=PANEL, height=202, highlightthickness=0, cursor="crosshair"
         )
         self.timeline.pack(side="bottom", fill="x", pady=(0, 1))
         self.timeline.bind("<Configure>", lambda _: self.drawtime())
@@ -97,28 +73,7 @@ class Studio:
         self.timeline.bind("<B1-Motion>", self.scrub)
         self.timeline.bind("<ButtonRelease-1>", self.up)
         self.timeline.bind("<Button-3>", self.reset_lane)
-        top = tk.Frame(r, bg=PANEL, padx=8)
-        top.pack(side="bottom", fill="x", pady=(2, 0))
-        button(top, "设入点  [", lambda: self.trim(True))
-        button(top, "设出点  ]", lambda: self.trim(False))
-        button(top, "全片", lambda: self.trim(None))
-        button(top, "↶  常速", self.reset_speed)
-        button(top, "♫  配乐", self.music)
-        button(top, "120 BPM", lambda: self.set_music(rhythm.DEMO))
-        button(top, "原声", lambda: self.set_music(""))
-        button(top, "◆  一键卡点", self.align, bg="#393354")
-        self.method_buttons = {}
-        for name in ["RIFE", "光流", "采样"]:
-            self.method_buttons[name] = button(
-                top, name, lambda n=name: self.change_method(n), "right", GRAY
-            )
-        tk.Label(top, text="60 fps 补帧", bg=PANEL, fg=DIM, font=("Segoe UI", 9)).pack(
-            side="right", padx=6
-        )
-        self.dur_label = tk.Label(
-            top, text="", bg=PANEL, fg=GREEN, font=("Consolas", 10)
-        )
-        self.dur_label.pack(side="right", padx=6)
+        ui.timeline_tools(self, r)
         r.bind("[", lambda _: self.trim(True))
         r.bind("]", lambda _: self.trim(False))
         r.after(15, self.pump)
@@ -127,14 +82,18 @@ class Studio:
         self.shelf = tk.Canvas(
             left, bg=PANEL, height=170, highlightthickness=0, cursor="hand2"
         )
-        self.shelf.pack(fill="x", pady=5)
+        self.shelf.pack(fill="x", pady=3)
         self.shelf.bind("<Button-1>", self.pick)
+        self.shelf.bind("<Configure>", lambda _: self.refresh_library())
         self.shelf.bind(
             "<MouseWheel>",
             lambda e: self.shelf.yview_scroll(-1 if e.delta > 0 else 1, "units"),
         )
 
     def pick(self, ev):
+        if not self.paths:
+            self.load()
+            return
         idx = int(self.shelf.canvasy(ev.y) // 80)
         if 0 <= idx < len(self.paths) and self.paths[idx] != self.path:
             p = self.paths[idx]
@@ -146,18 +105,31 @@ class Studio:
     def refresh_library(self):
         c = self.shelf
         c.delete("all")
-        c.config(scrollregion=(0, 0, 210, max(170, len(self.paths) * 80)))
+        w, h = c.winfo_width(), c.winfo_height()
+        self.count.config(text=str(len(self.paths)))
+        c.config(scrollregion=(0, 0, w, max(h, len(self.paths) * 80)))
+        if not self.paths:
+            ui.rounded(c, 0, 0, w, h, 13, "#242426")
+            c.create_image(
+                w / 2, h / 2 - 13, image=ui.symbol(c, "film", DIM, "#242426", 25)
+            )
+            c.create_text(
+                w / 2, h / 2 + 15, text="添加视频", font=ui.face(), fill=ui.BLUE
+            )
+            return
         for j, p in enumerate(self.paths):
             y = 80 * j
             thumb, wh, dt = self.thumbs[p]
             active = p == self.path
-            c.create_rectangle(
-                2,
+            ui.rounded(
+                c,
+                1,
                 y + 1,
-                209,
-                y + 76,
-                fill="#2c2b40" if active else BG,
-                outline="#998aff" if active else GRAY,
+                w - 2,
+                75,
+                11,
+                ui.TINT if active else "#252527",
+                outline=BLUE if active else "",
             )
             c.create_image(40, y + 39, image=thumb)
             name = Path(p).name
@@ -170,7 +142,7 @@ class Studio:
                     text=txt,
                     fill=col,
                     anchor="w",
-                    font=("Microsoft YaHei UI", 9 if offset == 16 else 8),
+                    font=ui.face(13 if offset == 16 else 12, offset == 16),
                 )
         if self.paths:
             self.shelf.yview_moveto(self.paths.index(self.path) / len(self.paths))
@@ -222,7 +194,7 @@ class Studio:
         self.dst, self.src = retime.clock(d["start"], d["end"], d["speeds"])
         self.dur_label.config(text="输出  " + stamp(self.dst[-1]))
         for name, b in self.method_buttons.items():
-            b.config(bg=ACC if name == d["method"] else GRAY)
+            b.set(active=name == d["method"])
         key = d.get("music") or self.path
         self.media.request_audio(key)
         self.render_at = float(np.interp(self.i / self.fps, self.src, self.dst))
@@ -322,7 +294,7 @@ class Studio:
 
     def toggle_audio(self):
         self.sound_enabled = not self.sound_enabled
-        self.audio_btn.config(text="♫  有声" if self.sound_enabled else "♫  静音")
+        self.audio_btn.set(icon="audio" if self.sound_enabled else "mute")
         if self.playing:
             self.request(True)
 
@@ -333,7 +305,7 @@ class Studio:
             self.render_at = at
         d = self.cut
         self.playing = playing
-        self.pb.config(text=" Ⅱ " if playing else " ▶ ")
+        self.pb.set(icon="pause" if playing else "play")
         self.media.submit(
             self.dst,
             self.src,
@@ -371,7 +343,7 @@ class Studio:
             self.media.stop()
         self.seq = None
         self.playing = False
-        self.pb.config(text=" ▶ ")
+        self.pb.set(icon="play")
 
     def goto(self, i):
         if not self.path:
@@ -492,9 +464,9 @@ class Studio:
         if not self.path or not hasattr(self, "lane"):
             return
         x = self.xat(self.i / self.fps)
-        c.create_line(x, 10, x, 204, fill="#ac98ff", width=2, tags="head")
+        c.create_line(x, 10, x, 204, fill=FG, width=2, tags="head")
         c.create_polygon(
-            x - 6, 1, x + 6, 1, x + 6, 10, x, 17, x - 6, 10, fill="#a58aff", tags="head"
+            x - 6, 1, x + 6, 1, x + 6, 10, x, 17, x - 6, 10, fill=FG, tags="head"
         )
         self.tc.config(text=stamp(self.render_at) + " / " + stamp(self.dst[-1]))
 
@@ -517,17 +489,27 @@ class Studio:
         self.lane = left, w
 
         def txt(x, y, s, col=DIM, font="Microsoft YaHei UI", a="w", size=9):
-            c.create_text(x, y, text=s, fill=col, font=(font, size), anchor=a)
+            c.create_text(
+                x, y, text=s, fill=col, font=(font, -12 if size > 0 else size), anchor=a
+            )
 
-        for y, h, s, col in [
-            (26, 46, "▣    视频轨道", FG),
-            (76, 38, "♫    音频卡点", GREEN),
-            (118, 53, "∿    曲线变速", "#bcafff"),
-            (175, 25, "◎    运动轨迹", DIM),
+        for y, h, title, glyph, col in [
+            (26, 46, "视频轨道", "film", FG),
+            (76, 38, "音乐卡点", "music", BLUE),
+            (118, 53, "曲线变速", "curve", BLUE),
+            (175, 25, "运动轨迹", "beats", DIM),
         ]:
-            c.create_rectangle(left, y, left + w, y + h, fill="#101217", outline=GRAY)
-            txt(12, y + h / 2, s, col)
+            ui.rounded(c, left, y, w, h, 6, "#101012")
+            c.create_image(25, y + h / 2, image=ui.symbol(c, glyph, col, PANEL, 18))
+            txt(43, y + h / 2, title, FG, size=-13)
         if not self.path or not self.cut:
+            for y, title in [
+                (49, "拖动两端调整剪辑范围"),
+                (95, "点击波形设置高光"),
+                (145, "上下拖动节点调整速度"),
+                (187, "分析后显示运动轨迹"),
+            ]:
+                txt(left + w / 2, y, title, "#85858c", a="center", size=-12)
             return
         d = self.cut
         a, b = d["start"], d["end"]
@@ -566,7 +548,7 @@ class Studio:
                 c.create_rectangle(
                     l, 26, r, 72, fill="#101016", outline="", stipple="gray50"
                 )
-        c.create_rectangle(x1, 26, x2, 72, outline="#aa96ff", width=2)
+        c.create_rectangle(x1, 26, x2, 72, outline=BLUE, width=2)
         for x in (x1, x2):
             c.create_rectangle(x - 3, 26, x + 3, 72, fill=ACC, outline="")
             c.create_line(x, 39, x, 59, fill="white")
@@ -587,15 +569,15 @@ class Studio:
                     *np.c_[
                         np.r_[xs, xs[::-1]], np.r_[95 - vals, 95 + vals[::-1]]
                     ].flatten(),
-                    fill="#41cb98",
+                    fill="#349bfa",
                     outline="",
                 )
         for t in self.getbeats():
             if t > self.dst[-1]:
                 break
             x = self.xat(np.interp(t, self.dst, self.src))
-            c.create_line(x, 77, x, 169, fill="#7560bf", dash=(3, 3))
-            c.create_polygon(x - 3, 77, x + 3, 77, x, 83, fill="#b19bff")
+            c.create_line(x, 77, x, 169, fill="#606065", dash=(3, 3))
+            c.create_polygon(x - 3, 77, x + 3, 77, x, 83, fill=FG)
         hx = self.xat(d.get("hero", (a + b) / 2))
         c.create_line(hx, 73, hx, 172, fill="#ffbe62", width=2)
         c.create_polygon(hx, 77, hx + 6, 84, hx, 91, hx - 6, 84, fill="#ffbe62")
@@ -607,7 +589,7 @@ class Studio:
         c.create_line(x1, y(1), x2, y(1), fill="#3b3d49", dash=(4, 4))
         c.create_line(
             *np.c_[x1 + t * (x2 - x1), y(retime.speed_at(t, d["speeds"]))].flatten(),
-            fill="#b59aff",
+            fill=BLUE,
             width=2,
             smooth=True,
         )
@@ -616,9 +598,7 @@ class Studio:
             x = x1 + i * (x2 - x1) / 4
             h = y(v)
             self.nodes.append((x, h))
-            c.create_oval(
-                x - 5, h - 5, x + 5, h + 5, outline="#eeeaff", fill=ACC, width=1.5
-            )
+            c.create_oval(x - 5, h - 5, x + 5, h + 5, outline=BLUE, fill=FG, width=1.5)
             txt(
                 x + 10 if i != 4 else x - 10,
                 h - 9 if h > 140 else h + 10,
@@ -630,7 +610,7 @@ class Studio:
             )
         if self.rows is not None and len(self.rows) > 1:
             ids = np.linspace(0, len(self.rows) - 1, min(w, len(self.rows))).astype(int)
-            for j, col in enumerate((GREEN, "#8c88f6")):
+            for j, col in enumerate((GREEN, BLUE)):
                 val = self.adjusted[ids, j]
                 val = val - val.mean()
                 c.create_line(

@@ -68,6 +68,7 @@ def btn(p, s, fn, side="left", bg=GRAY, **kw):
 
 
 from studio import Studio
+import desktop as ui
 
 
 # Tracking selects landmarks. Presets select which motion is compensated.
@@ -85,13 +86,23 @@ PROFILES = {
 class App(Studio):
     def __init__(self, r):
         self.r = r
-        r.title("AI Point Stabilizer  0.5.0   /   智能视频稳定器")
-        r.configure(bg=BG)
+        r.title("AI Point Stabilizer  ·  Windows 0.8")
+        r.configure(bg=ui.BG)
+        r.minsize(1080, 655)
         r.geometry(
-            f"{min(1550, r.winfo_screenwidth())}x{min(945, r.winfo_screenheight() - 80)}"
+            f"{min(1550, r.winfo_screenwidth() - 28)}x{min(945, r.winfo_screenheight() - 80)}"
         )
-        self.small = r.winfo_screenheight() < 880
-        r.minsize(1080, 655 if self.small else 780)
+        if os.name == "nt":
+            # Keep native window controls, snapping and resizing.
+            import ctypes
+
+            try:
+                hwnd = ctypes.windll.user32.GetParent(r.winfo_id())
+                ctypes.windll.dwmapi.DwmSetWindowAttribute(
+                    hwnd, 20, ctypes.byref(ctypes.c_int(1)), 4
+                )
+            except (OSError, AttributeError):
+                pass
         r.option_add("*Font", "{Microsoft YaHei UI} 10")
         self.path = None
         self.paths = []
@@ -110,13 +121,9 @@ class App(Studio):
         self.drag = None
         self.frames = []
         self.ms = None
-        bar = frame(r, bg=BG, padx=10, pady=6)
-        base = Path(__file__).parent
-        self.mark = tk.PhotoImage(file=str(base / "mark.png"))
+        self.mark = tk.PhotoImage(file=str(Path(__file__).parent / "mark.png"))
         r.iconphoto(True, self.mark)
-        tk.Label(bar, image=self.mark, bg=BG).pack(side="left")
-        label(bar, "AI Point Stabilizer", size=14, bold=True)
-        for name, items in [
+        menus = [
             (
                 "文件",
                 [
@@ -144,177 +151,14 @@ class App(Studio):
                 ],
             ),
             ("设置", [("模型服务", self.api), ("预览声音", self.toggle_audio)]),
-        ]:
-            b = tk.Menubutton(
-                bar,
-                text=name,
-                bg=BG,
-                fg=FG,
-                activebackground=GRAY,
-                activeforeground=FG,
-                padx=12,
-                relief="flat",
-            )
-            menu = tk.Menu(
-                b,
-                tearoff=False,
-                bg=PANEL,
-                fg=FG,
-                activebackground=ACC,
-                activeforeground=FG,
-            )
-            for text, cmd in items:
-                menu.add_command(label=text, command=cmd)
-            b.config(menu=menu)
-            b.pack(side="left")
-        btn(bar, "   导出视频  ↗  ", self.export_timeline, "right", ACC)
-        btn(bar, "☁  模型服务", self.api, "right")
-        btn(bar, "✦  AI 剪辑", self.edit, "right")
-        st = frame(r, "bottom", bg=BG)
-        label(st, "●   本地模式", color=GREEN)
-        self.cache_label = label(st, "GPU 自动  ·  轻量预览", color=DIM, size=9)
-        self.info = label(st, "", "right", DIM, 9)
-        self.status = label(st, "导入视频或打开项目", color=DIM, size=9)
+        ]
+        ui.toolbar(self, r, menus)
         self.timeline_init(r)
-        left = frame(r, "left", "y", width=224 if self.small else 230, padx=9, pady=6)
-        left.pack_propagate(False)
-        shelf_head = frame(left)
-        label(shelf_head, "素材库", bold=True, size=12)
-        btn(shelf_head, "＋", self.load, "right", PANEL)
-        self.library(left)
-        frame(left, height=1, bg=GRAY)
-        tools = frame(left)
-        label(tools, "跟踪点", bold=True, size=11)
-        btn(tools, "清空", self.clear, "right")
-        self.tracklist = label(
-            left, "自动检测画面特征", "top", GREEN, justify="left", anchor="w"
-        )
-        self.tracklist.pack_configure(fill="x")
-        self.tracking_info = label(left, "", "top", DIM, 9, justify="left", anchor="w")
-        self.tracking_info.pack_configure(fill="x")
-        self.tracklist.config(wraplength=184)
-
-        btn(left, "打开项目", self.open_project, "bottom", GRAY).pack_configure(
-            fill="x"
-        )
-        btn(left, "保存项目", self.save, "bottom", GRAY).pack_configure(fill="x")
-        right = frame(
-            r, "right", "y", width=274 if self.small else 285, padx=12, pady=5
-        )
-        right.pack_propagate(False)
-        heading = frame(right)
-        label(heading, "稳定设置", bold=True, size=12)
-        self.profile = tk.StringVar(value="自定义")
-        picker = tk.OptionMenu(
-            heading, self.profile, *PROFILES.keys(), command=self.use_profile
-        )
-        picker.configure(
-            bg=GRAY,
-            fg=FG,
-            bd=0,
-            highlightthickness=0,
-            activebackground=ACC,
-            activeforeground=FG,
-            width=9,
-        )
-        picker["menu"].configure(
-            bg=PANEL, fg=FG, activebackground=ACC, activeforeground=FG, bd=0
-        )
-        picker.pack(side="right", padx=2, pady=2)
-        t = frame(right)
-        label(t, "稳定模式", size=9, color=DIM)
-        self.modes = []
-        for i, s in enumerate(["全局防抖", "单点", "多点", "AI 框选", "商品锁定"]):
-            if i == 1:
-                tools = frame(right)
-                tools.pack_configure(pady=4)
-            large = i in (0, 4)
-            b = btn(
-                t if large else tools,
-                s if large else ["", "⊕    单点", "△    多点", "⛶    框选"][i],
-                lambda i=i: self.choose(i),
-                bg=ACC if not i else GRAY,
-            )
-            b.config(padx=6, pady=5 if large else 8, font=("Microsoft YaHei UI", 9))
-            b.pack_configure(expand=True, fill="x")
-            self.modes.append(b)
-        frame(right, height=1, bg=GRAY)
-        self.labels = {}
-        self.v = {}
-        for k, s, val in [
-            ("strength", "稳定强度", 85),
-            ("smooth", "平滑程度", 55),
-            ("keep", "运镜保留", 65),
-            ("zoom", "最大放大", 115),
-        ]:
-            row = frame(right)
-            label(row, s, size=10)
-            row.pack_configure(pady=0 if self.small else 4)
-            num = label(row, str(val) + "%", "right", DIM, 9)
-            num.config(bg=BG, fg=FG, width=5, pady=3)
-            self.labels[k] = num
-            v = self.v[k] = tk.IntVar(value=val)
-            a, b = LIMITS[k]
-            self.slider(row, v, a, b, num)
-        checks = frame(right, pady=5)
-        for k, s, val in [
-            ("lock", "位置锁定", 0),
-            ("rotate", "旋转补偿", 1),
-            ("scale", "缩放补偿 · Z 轴", 0),
-            ("crop", "自动裁切", 1),
-        ]:
-            v = self.v[k] = tk.BooleanVar(value=val)
-            tk.Checkbutton(
-                checks,
-                text=s,
-                variable=v,
-                command=self.update,
-                fg=FG,
-                bg=PANEL,
-                selectcolor=ACC,
-                activeforeground=FG,
-                activebackground=PANEL,
-                font=("Microsoft YaHei UI", 9),
-            ).grid(
-                row=int(k in ("scale", "crop")),
-                column=int(k in ("rotate", "crop")),
-                sticky="w",
-                pady=2,
-            )
-        self.start = btn(right, "      ✦   开始分析      ", self.analyze, "bottom", ACC)
-        self.start.pack_configure(fill="x")
-        self.crop = label(right, "", "bottom", GREEN, 9)
-        if not self.small:
-            self.tip = label(
-                right,
-                "拖动紫色节点调整倍率\n点击波形设置高光，右键卡点",
-                "top",
-                DIM,
-                9,
-                justify="left",
-            )
-
-        mid = frame(r, "left", "both", BG, True, padx=7)
-        tabs = frame(mid, bg=BG)
-        self.conf = label(tabs, "", "right", GREEN, 9)
-        self.hudbtn = btn(tabs, "◎  标记", self.overlay, bg=GRAY)
-        self.tabs = []
-        seg = frame(tabs, "left", "none", BG, True)
-        for i, s in enumerate(["  原始  ", " 稳定后 ", "  划线  ", "  并排  "]):
-            self.tabs.append(
-                btn(seg, s, lambda i=i: self.show(i), bg=ACC if i == 2 else GRAY)
-            )
-        play = frame(mid, "bottom", bg=BG, pady=3)
-        self.tc = label(play, "00:00.00 / 00:00.00", color=FG, size=9)
-        self.audio_btn = btn(play, "♫  有声", self.toggle_audio, "right", BG)
-        buttons = frame(play, "left", "none", BG, True)
-        btn(buttons, "|◀", lambda: self.goto(0), bg=BG)
-        btn(buttons, "◀", lambda: self.step(-1), bg=BG)
-        self.pb = btn(buttons, " ▶ ", self.toggle, bg=GRAY)
-        btn(buttons, "▶|", lambda: self.step(1), bg=BG)
-        btn(buttons, "↺", lambda: self.request(True, 0) if self.path else None, bg=BG)
-        self.can = tk.Canvas(mid, bg="#0c0e12", highlightthickness=0)
-        self.can.pack(fill="both", expand=True)
+        main = tk.Frame(r, bg=ui.BG)
+        main.pack(fill="both", expand=True, padx=10)
+        ui.sidebar(self, main)
+        ui.inspector(self, main, PROFILES, LIMITS)
+        ui.monitor(self, main)
         self.can.bind("<Configure>", lambda _: self.draw())
         self.can.bind("<Shift-Button-1>", self.correct)
         self.can.bind("<Button-1>", self.press)
@@ -363,7 +207,7 @@ class App(Studio):
         self.busy = True
         self.cancel = False
         self.stop()
-        self.start.config(text="取消任务")
+        self.start.set(caption="取消任务", style="cancel")
 
         def progress(x):
             if self.cancel:
@@ -391,7 +235,7 @@ class App(Studio):
                 self.note(f"处理中  {min(x, 1):.1%}")
                 continue
             self.busy = False
-            self.start.config(text="✦   开始分析")
+            self.start.set(caption="开始分析", style="primary")
             if fn == "error":
                 self.note("已停止")
                 if "取消" not in x:
@@ -445,7 +289,7 @@ class App(Studio):
 
     def overlay(self):
         self.hud = not self.hud
-        self.hudbtn.config(fg=FG if self.hud else DIM)
+        self.hudbtn.set(active=self.hud)
         self.draw()
 
     def use_profile(self, name):
@@ -475,7 +319,7 @@ class App(Studio):
         self.mode = i
         self.profile.set("商品环绕" if i == 4 else "自定义")
         for j, b in enumerate(self.modes):
-            b.config(bg=ACC if i == j else GRAY)
+            b.set(active=i == j)
         self.show(0)
         self.v["lock"].set(i > 0)
         if i == 4:
@@ -529,7 +373,7 @@ class App(Studio):
         self.tracklist.config(
             text=s
             or (
-                ("◩  商品锁定" if self.mode == 4 else "◩  ViTTrack")
+                ("●   商品锁定" if self.mode == 4 else "●   ViTTrack")
                 if self.box
                 else [
                     "自动检测画面特征",
@@ -546,7 +390,7 @@ class App(Studio):
     def show(self, i):
         self.view = i
         for j, b in enumerate(self.tabs):
-            b.config(bg=ACC if i == j else GRAY)
+            b.set(active=i == j)
         self.draw()
 
     def xy(self, event):
@@ -618,14 +462,7 @@ class App(Studio):
         c.delete("all")
         W, H = c.winfo_width(), c.winfo_height()
         if not self.path:
-            c.create_text(W / 2, H / 2 - 28, text="◎", font=("Segoe UI", 42), fill=ACC)
-            c.create_text(
-                W / 2,
-                H / 2 + 36,
-                text="导入视频开始跟踪",
-                fill=DIM,
-                font=("Microsoft YaHei UI", 13),
-            )
+            ui.empty_stage(self, W, H)
             return
         pair = self.view == 3 and self.ms is not None
         k = min((W - 10) / 2 / self.W if pair else W / self.W, H / self.H)
@@ -647,7 +484,7 @@ class App(Studio):
             idx = min(idx, len(self.ms) - 1)
             score = self.rows[idx, 4]
             self.conf.config(
-                text=f"质量  {score:.0%}", fg=GREEN if score > 0.35 else "#ff9169"
+                text=f"质量  {score:.0%}", fg=ui.GREEN if score > 0.35 else "#ff9169"
             )
             if self.view:
                 after = (
@@ -663,8 +500,8 @@ class App(Studio):
         c.create_image(x, y, anchor="nw", image=self.photo)
         if pair:
             for i, (xx, txt) in enumerate([(x - w - 8, "原始"), (x, "稳定后")]):
-                c.create_rectangle(xx + 8, y + 8, xx + 75, y + 33, fill=BG, outline="")
-                c.create_text(xx + 41, y + 20, text=txt, fill=GREEN if i else FG)
+                ui.rounded(c, xx + 8, y + 8, 67, 25, 12, ui.INK)
+                c.create_text(xx + 41, y + 20, text=txt, fill=ui.BLUE if i else ui.FG)
         if self.ms is not None and self.view == 2:
             c.create_line(x + j, y, x + j, y + h, fill="white", width=2)
             c.create_oval(
@@ -677,9 +514,7 @@ class App(Studio):
             )
             c.create_text(x + j, y + h / 2, text="◀▶", fill=BG)
             for pos, s in [(x + 36, "原始"), (x + w - 36, "稳定后")]:
-                c.create_rectangle(
-                    pos - 30, y + 8, pos + 30, y + 33, fill=BG, outline=""
-                )
+                ui.rounded(c, pos - 30, y + 8, 60, 25, 12, ui.INK)
                 c.create_text(pos, y + 20, text=s, fill=FG)
         if self.hud and self.i == 0 and (self.view == 0 or self.ms is None):
             for a, b in self.points:
@@ -691,7 +526,7 @@ class App(Studio):
                     y + h * b,
                     x + w * (a + d),
                     y + h * (b + g),
-                    outline=GREEN,
+                    outline=ui.GOLD,
                     width=2,
                 )
         if self.hud and self.rows is not None and self.mode != 0:
@@ -702,7 +537,7 @@ class App(Studio):
                 )[0]
             trail += [x, y]
             if len(trail) > 1:
-                c.create_line(*trail.flatten(), fill=GREEN, width=2)
+                c.create_line(*trail.flatten(), fill=ui.GOLD, width=2)
             self.cross(*trail[-1])
             if self.box:
                 cx, cy = trail[-1]
@@ -712,7 +547,7 @@ class App(Studio):
                     for b in (-1, 1):
                         X, Y = cx + a * dx, cy + b * dy
                         c.create_line(
-                            X - a * 14, Y, X, Y, X, Y - b * 14, width=3, fill=GREEN
+                            X - a * 14, Y, X, Y, X, Y - b * 14, width=3, fill=ui.GOLD
                         )
         from studio import stamp
 
@@ -720,7 +555,7 @@ class App(Studio):
 
     def cross(self, x, y):
         c = self.can
-        c.create_oval(x - 9, y - 9, x + 9, y + 9, outline=GREEN, width=2)
+        c.create_oval(x - 9, y - 9, x + 9, y + 9, outline=ui.GOLD, width=2)
         c.create_line(x - 6, y, x + 6, y, fill="white", width=2)
         c.create_line(x, y - 6, x, y + 6, fill="white", width=2)
 
@@ -761,7 +596,7 @@ class App(Studio):
         self.live = None
         self.adjusted = self.rows.copy()
         self.tracking_info.config(
-            text=f"分析帧数     {len(self.rows):,}\n平均质量     {np.mean(self.rows[:, 4]):.1%}\n手动修正     {len(self.keys)} 帧"
+            text=f"分析帧数       {len(self.rows):,}\n平均质量       {np.mean(self.rows[:, 4]):.1%}\n手动修正       {len(self.keys)} 帧"
         )
         if self.keys:
             ids = sorted(self.keys)

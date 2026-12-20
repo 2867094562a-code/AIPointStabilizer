@@ -7,6 +7,7 @@
 | 文件 | 维护范围 |
 | --- | --- |
 | mobile/ | Android Java 和 C++ 测试版，构建、测试见 mobile/README.md |
+| desktop.py | Windows 主界面、分段选择、开关、工具栏和窗口尺寸适配 |
 | studio.py | 主时间轴直接编辑、预览传输与素材库 |
 | preview.py | 后台 JPEG 代理、声音和插帧显示，禁止从工作线程访问 Tk |
 | shape_track.py | 轮廓融合、旋转缩放趋势、预判裁切边界 |
@@ -26,7 +27,7 @@
 
 ## 在这台电脑上工作
 
-源码位于 E:\AIPointStabilizer，部署副本位于 E:\Apps\AIPointStabilizer-0.5.0。只在源码目录修改代码，工作区的 dist 是可重建产物。部署副本独立于源码，不会随着 git pull 自动改变。当前用户的模型缓存在 %LOCALAPPDATA%\AIPointStabilizer。视频和 .aps 文件归用户所有，发布时排除。
+源码位于 E:\AIPointStabilizer，部署副本位于 E:\Apps\AIPointStabilizer-0.8.0。只在源码目录修改代码，工作区的 dist 是可重建产物。部署副本独立于源码，不会随着 git pull 自动改变。当前用户的模型缓存在 %LOCALAPPDATA%\AIPointStabilizer。视频和 .aps 文件归用户所有，发布时排除。
 
 在 PowerShell 中执行下列命令，首次配置按 README 创建虚拟环境。避免使用全局 Python 中的多份 OpenCV。
 
@@ -84,3 +85,7 @@ git status --short
 - Preview.build 顺序解码到已解除目录链接的临时文件。磁盘预算约 144 MiB。分析完成后只用缓存预览，导出从原片读。FrameTimes 必须保持微秒单位和显示顺序。
 - 先测同一视频的默认防抖，再导入同一份方案，切到变速页并回到片头。用 adb shell dumpsys gfxinfo studio.aipoint.mobile reset 清统计，播放完整区间，读取 adb shell dumpsys gfxinfo studio.aipoint.mobile framestats。保留测试环境、界面帧数、主指标与分位数。不要把界面帧统计当作设备真实视频帧率。
 - 回归拖动时间轴、预览放大与收起、跟踪框、原片切换、配乐预览、片尾停顿、切换素材、取消与完成导出。导出另用 ffprobe 验证恒定帧时间、画面尺寸与音轨。
+
+## Windows 0.8 界面回归
+
+分别以 1080×655、1320×720 和 1500×920 检查四个参数滑块、四个开关和开始分析按钮。用真实项目切换四种预览视图、宽屏与 Esc 恢复，检查素材切换、播放、曲线拖动和卡点。主界面用 Tk 与 OpenCV 绘制，保持弹窗、算法、项目格式与导出接口独立。
