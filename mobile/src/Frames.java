@@ -17,7 +17,7 @@ final class Frames implements AutoCloseable {
     private long at=Long.MIN_VALUE;
     private boolean finished,eof;
     private int interval=16000, rotation;
-    private int[] pixels;
+
     Frames(Context context,Uri uri,MediaMetadataRetriever reader){
         fallback=reader;
         try{
@@ -89,7 +89,7 @@ final class Frames implements AutoCloseable {
             }finally{codec.releaseOutputBuffer(id,false);}
         }
     }
-    private static int clamp(int n){return n<0?0:Math.min(n,255);}
+
     private void convert(Image im,int maxW,int maxH) throws IOException{
         Rect box=im.getCropRect();
         boolean swap=rotation==90||rotation==270;
@@ -98,29 +98,12 @@ final class Frames implements AutoCloseable {
         int w=(int)Math.round(rw*ratio),h=(int)Math.round(rh*ratio);
         if(last==null){
             last=Bitmap.createBitmap(w,h,Bitmap.Config.ARGB_8888);
-            pixels=new int[w*h];
+
         }
         Image.Plane[] planes=im.getPlanes();
         if(planes.length!=3)throw new IOException("不支持的颜色格式");
-        ByteBuffer y=planes[0].getBuffer(),u=planes[1].getBuffer(),v=planes[2].getBuffer();
-        int ys=planes[0].getRowStride(),us=planes[1].getRowStride(),vs=planes[2].getRowStride();
-        int yp=planes[0].getPixelStride(),up=planes[1].getPixelStride(),vp=planes[2].getPixelStride();
-        for(int j=0;j<h;j++){
-            int sy=(2*j+1)*rh/(2*h);
-            for(int i=0;i<w;i++){
-                int sx=(2*i+1)*rw/(2*w);
-                int a=swap?sy:sx,b=swap?sx:sy;
-                if(rotation==270||rotation==180)a=box.width()-1-a;
-                if(rotation==90||rotation==180)b=box.height()-1-b;
-                a+=box.left;b+=box.top;
-                int l=298*((y.get(b*ys+a*yp)&255)-16)+128;
-                int cb=(u.get(b/2*us+(a/2)*up)&255)-128;
-                int cr=(v.get(b/2*vs+(a/2)*vp)&255)-128;
-                int r=clamp((l+409*cr)>>8),g=clamp((l-100*cb-208*cr)>>8),bl=clamp((l+516*cb)>>8);
-                pixels[j*w+i]=0xff000000|r<<16|g<<8|bl;
-            }
-        }
-        last.setPixels(pixels,0,w,0,0,w,h);
+        if(!Core.decode(Core.buffers(im),Core.layout(im),box.left,box.top,box.width(),box.height(),rotation,last))
+            throw new IOException("YUV 转换失败");
     }
     public void close(){
         if(codec!=null){codec.release();codec=null;}

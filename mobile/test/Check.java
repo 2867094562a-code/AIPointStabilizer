@@ -32,7 +32,7 @@ public final class Check {
         }
         public InputStream getInputStream(){
             try{
-                JSONObject data=new JSONObject().put("mode","步行强稳").put("strength",91).put("reason","模拟测试");
+                JSONObject data=new JSONObject().put("mode","步行强稳").put("strength",91).put("reason","模拟测试").put("start",0).put("end",.9).put("hero",.45).put("speeds",new JSONArray("[1,1,0.6,1,1]"));
                 JSONObject answer=new JSONObject().put("message",new JSONObject().put("content",data.toString()));
                 return new ByteArrayInputStream(new JSONObject().put("choices",new JSONArray().put(answer)).toString().getBytes("UTF-8"));
             }catch(Exception e){throw new AssertionError(e);}
@@ -51,6 +51,26 @@ public final class Check {
             require(stable[1][0]<=0&&stable[1][3]>=1&&stable[1][3]<=1.22);
             double[] neutral=m.solve(i,0)[0];require(neutral[0]==0&&neutral[3]==1);
         }
+        Timeline t=new Timeline(5.461);
+        t.hero=2.73;t.speeds=new double[]{1,.8,.5,.8,1};t.build();
+        require(t.count()==442);
+        for(int i=0;i<100;i++){
+            double time=t.end*i/100;
+            require(Math.abs(t.source(t.output(time))-time)<1e-7);
+        }
+        Music groove=Music.groove();
+        require(groove.align(t)==3.5);
+        require(Math.abs(t.output(t.hero)+groove.offset-3.5)<1e-7);
+        require(groove.render(t).length==t.count()*735);
+        Music.Track encoded=groove.encode(t);
+        require(encoded.packets.size()==(t.count()*735+1023)/1024);
+        if(args.length==1){
+            android.media.MediaMuxer mux=new android.media.MediaMuxer(args[0],0);
+            try{
+                int track=mux.addTrack(encoded.format);
+                mux.start();encoded.mux(mux,track,t.count());mux.stop();
+            }finally{mux.release();}
+        }
         for(String base:new String[]{Advisor.MIMO,"https://example.invalid/v1"}){
             Advisor result=Advisor.ask(base,"mock","test-only",m,null,900);
             require(result.mode==1&&result.strength==91);
@@ -59,6 +79,6 @@ public final class Check {
         catch(IOException expected){}
         try{Advisor.ask("http://example.invalid/v1","mock","test-only",m,null,900);throw new AssertionError();}
         catch(IOException expected){}
-        System.out.println("PASS: local motion; six modes; MiMo and compatible mock; invalid range and URL");
+        System.out.println("PASS: local motion; six modes; retiming; music sync; MiMo and compatible mock; invalid range and URL");
     }
 }

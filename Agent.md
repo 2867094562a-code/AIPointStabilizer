@@ -6,7 +6,7 @@
 
 | 文件 | 维护范围 |
 | --- | --- |
-| mobile/ | Android Java 测试版，构建、测试见 mobile/README.md |
+| mobile/ | Android Java 和 C++ 测试版，构建、测试见 mobile/README.md |
 | studio.py | 主时间轴直接编辑、预览传输与素材库 |
 | preview.py | 后台 JPEG 代理、声音和插帧显示，禁止从工作线程访问 Tk |
 | shape_track.py | 轮廓融合、旋转缩放趋势、预判裁切边界 |
@@ -69,4 +69,11 @@ git status --short
 1. 先运行 python -m unittest -v。Vulkan 设备可用时，应覆盖快速模型与 GPU 子进程退出后转 CPU。打包后 --check-rife 的 backend 是首次推理的设备，fallback 指人工结束子进程后实际选择的后端。
 2. ncnn 快速预览依赖锁定的 RIFE 4.6 模型节点 164 和 170，输出四通道流和一个待做 sigmoid 的遮罩。导出保留 327 和 332。升级模型需核对形状和取值范围。预览队列不能跨越素材或编辑世代。
 3. 边界测试应同时检查基础裁切、输出画面及外圈映射的单调性，特别留意瓶盖反光和盒身直边。低裁切、商品环绕、盒装防抖为不同选择。用相同剪辑曲线和时段比较成片。
-4. Android 测试使用单独的测试签名，密钥目录 scratch/test-sign 禁止提交，发布 APK 前校验签名。应用内的 API 密钥仅用于当次请求。不要将个人素材、项目、截图、API 凭据或模拟器镜像放入发布包。手机 24 fps 与桌面 60 fps 各自验收。
+4. Android 测试使用单独的测试签名，密钥目录 scratch/test-sign 禁止提交，发布 APK 前校验签名。应用内的 API 密钥仅用于当次请求。不要将个人素材、项目、截图、API 凭据或模拟器镜像放入发布包。手机 0.5 的 24 fps 验收仅适用于旧版。
+
+## Android 0.6 回归要点
+
+1. 按 mobile/README.md 配置 SDK 与 NDK。修改 native/flow.cpp 后须重新编译两个 ABI。测试签名延续使用本机 scratch/test-sign。用 apksigner verify 校验最终 APK。
+2. 运行 mobile/test/run.ps1 指向隔离设备。测试代码只模拟传输。实际联网测试需用户授权，先确认所选域名和图像开关。禁止记录密钥。使用已有 JSON 可离线复现方案。
+3. 用竖屏与横屏短片分别测试首帧框选、跟踪释放、入出点、五点曲线、配乐高光、取消导出。Timeline 的高光为原片秒数，配乐偏移采用变速后的时刻。
+4. 复核相册输出的旋转、尺寸、帧数、时间戳和音轨，并记录 RIFE 实际合成帧数。预览与导出分开验收。模拟器测试结果不能代表真机速度或稳定性。

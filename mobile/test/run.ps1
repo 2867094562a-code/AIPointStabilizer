@@ -7,7 +7,7 @@ $dir = Join-Path $PSScriptRoot '..\build\tests'
 New-Item -ItemType Directory -Force "$dir\classes" | Out-Null
 Push-Location $dir
 try {
-    & javac -source 8 -target 8 -bootclasspath "$api;$bt\core-lambda-stubs.jar" -encoding UTF-8 -d classes "$PSScriptRoot\Check.java" "$PSScriptRoot\..\src\Advisor.java" "$PSScriptRoot\..\src\Motion.java"
+    & javac -source 8 -target 8 -bootclasspath "$api;$bt\core-lambda-stubs.jar" -encoding UTF-8 -d classes "$PSScriptRoot\Check.java" "$PSScriptRoot\..\src\Advisor.java" "$PSScriptRoot\..\src\Motion.java" "$PSScriptRoot\..\src\Timeline.java" "$PSScriptRoot\..\src\Music.java" "$PSScriptRoot\..\src\Product.java"
     if($LASTEXITCODE){throw 'Java tests failed to compile'}
     & "$env:JAVA_HOME\bin\jar.exe" cf test.jar -C classes .
     & java -cp "$bt\lib\d8.jar" com.android.tools.r8.D8 --min-api 29 --lib $api test.jar

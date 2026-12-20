@@ -9,6 +9,7 @@ public final class Motion {
     public final int w,h;
     public final ArrayList<double[]> path = new ArrayList<>();
     private int[] previous;
+    ArrayList<double[]> latest=new ArrayList<>();
     public Motion(int width,int height){w=width;h=height;}
 
     public static double limit(double x,double m){return Math.max(-m,Math.min(m,x));}
@@ -52,7 +53,7 @@ public final class Motion {
                     pts.add(new double[]{x-w*.5,y-h*.5,u,v});
                 }
             }
-            fit(pts,next,0);fit(pts,next,4);
+            latest=pts;fit(pts,next,0);fit(pts,next,4);
         }
         path.add(next);previous=frame;
     }
@@ -127,8 +128,8 @@ public final class Motion {
     public double[] sample(double[][] values,double u){
         double t=Math.max(0,Math.min(1,u))*(values.length-1);
         int i=(int)t,j=Math.min(i+1,values.length-1);
-        double[] a=new double[4];
-        for(int l=0;l<4;l++)a[l]=values[i][l]+(values[j][l]-values[i][l])*(t-i);
+        double[] a=new double[values[0].length];
+        for(int l=0;l<a.length;l++)a[l]=values[i][l]+(values[j][l]-values[i][l])*(t-i);
         return a;
     }
     public String stats(){

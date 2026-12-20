@@ -1,7 +1,7 @@
-<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="studio.aipoint.mobile" android:versionCode="5" android:versionName="0.5.0-test">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="studio.aipoint.mobile" android:versionCode="6" android:versionName="0.6.0-test">
   <uses-sdk android:minSdkVersion="29" android:targetSdkVersion="34"/>
   <uses-permission android:name="android.permission.INTERNET"/>
-  <application android:allowBackup="false" android:usesCleartextTraffic="false" android:label="AI Point" android:theme="@android:style/Theme.Material.NoActionBar" android:icon="@drawable/icon">
+  <application android:extractNativeLibs="true" android:allowBackup="false" android:usesCleartextTraffic="false" android:label="AI Point" android:theme="@android:style/Theme.Material.NoActionBar" android:icon="@drawable/icon">
     <activity android:name=".Studio" android:exported="true" android:screenOrientation="portrait" android:configChanges="orientation|screenSize|keyboardHidden">
       <intent-filter>
         <action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/>

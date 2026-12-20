@@ -1,4 +1,4 @@
-param([string]$Sdk = $env:ANDROID_HOME, [string]$Tools = '34.0.0')
+param([string]$Sdk = $env:ANDROID_HOME, [string]$Tools = '34.0.0', [string]$Weights="$env:LOCALAPPDATA\AIPointStabilizer\rife-v4.6", [switch]$ReuseNative)
 $ErrorActionPreference = 'Stop'
 if (!$Sdk) { throw 'Set ANDROID_HOME or supply -Sdk.' }
 $bt = Join-Path $Sdk "build-tools\$Tools"
@@ -14,15 +14,26 @@ function Invoke-AndroidBuild([string]$file, [string[]]$params) {
     & $file @params
     if ($LASTEXITCODE) {throw "$file failed"}
 }
+if(!$ReuseNative){ & "$PSScriptRoot\native\build.ps1" }
+$assets=New-Item -ItemType Directory -Force "$gen\assets"
+Copy-Item "$PSScriptRoot\licenses\*.txt" $assets
+$check=@{'flownet.param'='724569596bcd1e7b9fa50455c604777ebed99746d2ef40aa86e31b5725f1053c';'flownet.bin'='f334ed2260149ce0188a6dcf049844e8b0cdd912e01cbcfb63553157d2508958'}
+foreach($part in $check.Keys){
+    $file="$gen\assets\$part"
+    if(Test-Path "$Weights\$part"){Copy-Item "$Weights\$part" $file}
+    else{Invoke-WebRequest "https://raw.githubusercontent.com/nihui/rife-ncnn-vulkan/a7532fc3f9f8f008cd6eecd6f2ffe2a9698e0cf7/models/rife-v4.6/$part" -OutFile $file}
+    if((Get-FileHash $file).Hash -ne $check[$part]){throw 'Unexpected model'}
+}
+Copy-Item "$dest\lib" $gen -Recurse
 Push-Location $gen
 try {
     Invoke-AndroidBuild "$bt\aapt2.exe" @('compile','--dir',"$PSScriptRoot\res",'-o','res.zip')
-    Invoke-AndroidBuild "$bt\aapt2.exe" @('link','--manifest',"$PSScriptRoot\AndroidManifest.xml",'-I',$api,'-o','base.apk','res.zip')
+    Invoke-AndroidBuild "$bt\aapt2.exe" @('link','--manifest',"$PSScriptRoot\AndroidManifest.xml",'-I',$api,'-o','base.apk','-A',"$gen\assets",'res.zip')
     $src = (Get-ChildItem "$PSScriptRoot\src\*.java").FullName
     Invoke-AndroidBuild "$bin\javac.exe" (@('-encoding','UTF-8','-source','8','-target','8','-bootclasspath',"$api;$bt\core-lambda-stubs.jar",'-d',$classes)+$src)
     Invoke-AndroidBuild "$bin\jar.exe" @('cf','code.jar','-C',$classes,'.')
     Invoke-AndroidBuild "$bin\java.exe" @('-cp',"$bt\lib\d8.jar",'com.android.tools.r8.D8','--min-api','29','--lib',$api,'code.jar')
-    Invoke-AndroidBuild "$bt\aapt.exe" @('add','base.apk','classes.dex')
+    Invoke-AndroidBuild "$bt\aapt.exe" @('add','base.apk','classes.dex','lib/arm64-v8a/libapflow.so','lib/x86_64/libapflow.so')
     Invoke-AndroidBuild "$bt\zipalign.exe" @('-f','4','base.apk','aligned.apk')
     $ks = Join-Path $sign 'test.p12'
     $secret = Join-Path $sign 'password'
@@ -30,7 +41,7 @@ try {
         [IO.File]::WriteAllText($secret,[guid]::NewGuid().ToString('N'))
         Invoke-AndroidBuild "$bin\keytool.exe" @('-genkeypair','-alias','test','-keystore',$ks,'-keyalg','RSA','-keysize','2048','-validity','3650','-dname','CN=AI Point Test','-storepass:file',$secret)
     }
-    $apk = Join-Path $dest 'AI-Point-0.5-test.apk'
+    $apk = Join-Path $dest 'AI-Point-0.6-test.apk'
     $signer = "$bt\lib\apksigner.jar"
     Invoke-AndroidBuild "$bin\java.exe" @('-jar',$signer,'sign','--ks',$ks,'--ks-pass',"file:$secret",'--out',$apk,'aligned.apk')
     Invoke-AndroidBuild "$bin\java.exe" @('-jar',$signer,'verify','--verbose',$apk)
