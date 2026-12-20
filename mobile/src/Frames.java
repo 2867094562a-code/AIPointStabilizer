@@ -16,7 +16,7 @@ final class Frames implements AutoCloseable {
     private Bitmap last;
     private long at=Long.MIN_VALUE;
     private boolean finished,eof;
-    private int interval=16000, rotation;
+    private int rotation;
 
     Frames(Context context,Uri uri,MediaMetadataRetriever reader){
         fallback=reader;
@@ -31,9 +31,6 @@ final class Frames implements AutoCloseable {
                     rotation=(360+f.getInteger(MediaFormat.KEY_ROTATION))%360;
                     f.setInteger(MediaFormat.KEY_ROTATION,0);
                 }
-                int fps=0;
-                if(f.containsKey(MediaFormat.KEY_FRAME_RATE))fps=f.getNumber(MediaFormat.KEY_FRAME_RATE).intValue();
-                if(fps>0)interval=500000/fps;
                 source.selectTrack(i);
                 codec=MediaCodec.createDecoderByType(mime);
                 f.setInteger(MediaFormat.KEY_COLOR_FORMAT,MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Flexible);
@@ -42,10 +39,11 @@ final class Frames implements AutoCloseable {
         }catch(Exception e){close();}
     }
 
+    // Caller uses real presentation timestamps. Allow only rounding of one microsecond.
     Bitmap get(long us,int width,int height){
         if(codec!=null){
             try{
-                if(at<us-interval&&!finished)readUntil(us-interval,width,height);
+                if(at<us-1&&!finished)readUntil(us-1,width,height);
                 if(last!=null)return last;
             }catch(Exception ignored){close();}
         }

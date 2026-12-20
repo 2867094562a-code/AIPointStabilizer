@@ -15,13 +15,13 @@ final class Render {
         m.postTranslate((float)p[0]*w,(float)p[1]*h);
         return m;
     }
-    static Matrix preview(double[] p,int w,int h){
-        double[] t=p.clone();
-        // TextureView uses an affine transform during playback. Keep edges in view.
-        double aspect=Math.max((double)w/h,(double)h/w);
-        double free=Math.max(0,(t[3]-1-Math.abs(t[2])*aspect)*.5/(1+aspect*Math.abs(t[2])));
-        t[0]=Motion.limit(t[0],free);t[1]=Motion.limit(t[1],free);
-        return transform(t,w,h);
+    static void stabilize(Bitmap raw,Bitmap dest,Matrix affine,Rect rect,Paint paint){
+        Matrix inv=new Matrix();float[] values=new float[9];
+        affine.invert(inv);inv.getValues(values);
+        if(!Core.edge(raw,dest,values)){
+            Canvas canvas=new Canvas(dest);canvas.drawColor(Color.BLACK);
+            canvas.concat(affine);canvas.drawBitmap(raw,null,rect,paint);
+        }
     }
     static class Pair implements AutoCloseable {
         final Bitmap[] images=new Bitmap[2];
@@ -29,27 +29,22 @@ final class Render {
         final Paint paint=new Paint(Paint.FILTER_BITMAP_FLAG);
         final Rect rect;
         final Frames reader;
-        final double fps;
-        final int total;
+        final long[] pts;
+        final int ms;
         final Motion motion;
         final double[][] transforms;
-        Pair(Frames r,int w,int h,double fps,int n,Motion m,double[][] data){
-            reader=r;rect=new Rect(0,0,w,h);this.fps=fps;total=n;motion=m;transforms=data;
+        Pair(Frames r,int w,int h,long[] times,int duration,Motion m,double[][] data){
+            reader=r;rect=new Rect(0,0,w,h);pts=times;ms=duration;motion=m;transforms=data;
             for(int k=0;k<2;k++)images[k]=Bitmap.createBitmap(w,h,Bitmap.Config.ARGB_8888);
         }
         Bitmap at(int index)throws Exception{
             int pos=index%2;
             if(ids[pos]==index)return images[pos];
             int w=rect.width(),h=rect.height();
-            Bitmap raw=reader.get(Math.round(index*1e6/fps),w,h);
+            Bitmap raw=reader.get(pts[index],w,h);
             if(raw==null)throw new IOException("无法解码视频");
-            Matrix affine=transform(motion.sample(transforms,index/(double)total),w,h);
-            Matrix inv=new Matrix();float[] values=new float[9];
-            affine.invert(inv);inv.getValues(values);
-            if(!Core.edge(raw,images[pos],values)){
-                Canvas canvas=new Canvas(images[pos]);canvas.drawColor(Color.BLACK);
-                canvas.concat(affine);canvas.drawBitmap(raw,null,rect,paint);
-            }
+            Matrix affine=transform(motion.sample(transforms,pts[index]/(ms*1000.)),w,h);
+            stabilize(raw,images[pos],affine,rect,paint);
             ids[pos]=index;
             return images[pos];
         }
@@ -70,25 +65,8 @@ final class Render {
         MediaMetadataRetriever reader=new MediaMetadataRetriever();
         try{
             reader.setDataSource(c,src);
-            int total=0;
-            try{total=Integer.parseInt(reader.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_FRAME_COUNT));}
-            catch(Exception ignored){}
-            if(total<=0){
-                MediaExtractor extractor=new MediaExtractor();
-                try{
-                    extractor.setDataSource(c,src,null);
-                    for(int k=0;k<extractor.getTrackCount();k++){
-                        MediaFormat f=extractor.getTrackFormat(k);
-                        if(f.getString(MediaFormat.KEY_MIME).startsWith("video/")){
-                            extractor.selectTrack(k);
-                            while(extractor.getSampleTrackIndex()>=0){total++;extractor.advance();}
-                            break;
-                        }
-                    }
-                }finally{extractor.release();}
-            }
-            if(total<=0)throw new IOException("缺少视频帧");
-            double fps=total*1000./duration;
+            long[] pts=FrameTimes.read(c,src);
+            int total=pts.length;
             mux=new MediaMuxer(file.getPath(),MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4);
             int aid=track!=null?mux.addTrack(track.format):-1;
             MediaFormat fmt=MediaFormat.createVideoFormat("video/avc",w,h);
@@ -101,7 +79,7 @@ final class Render {
             int i=0,vid=-1,idle=0;
             MediaCodec.BufferInfo info=new MediaCodec.BufferInfo();
             try(Frames frames=new Frames(c,src,reader);Core flow=new Core(c,neural);
-                Pair pair=new Pair(frames,w,h,fps,total,motion,data)){
+                Pair pair=new Pair(frames,w,h,pts,duration,motion,data)){
                 while(true){
                     if(Thread.currentThread().isInterrupted())throw new InterruptedException();
                     if(i<=count){
@@ -110,7 +88,7 @@ final class Render {
                             long t=i*1000000L/60;
                             if(i==count)enc.queueInputBuffer(in,0,0,t,MediaCodec.BUFFER_FLAG_END_OF_STREAM);
                             else{
-                                double pos=Math.min(total-1,timeline.source(i/60.)*fps);
+                                double pos=FrameTimes.position(pts,FrameTimes.videoTime(pts,timeline.source(i/60.),duration));
                                 int a=(int)pos,b=Math.min(a+1,total-1);
                                 Bitmap before=pair.at(a),after=a==b?pair.images[1-a%2]:pair.at(b);
                                 flow.write(enc.getInputImage(in),before,after,(float)(pos-a));

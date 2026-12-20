@@ -17,6 +17,12 @@ final class Music {
     Music(String title,short[] mono,boolean src){
         name=title;pcm=mono;original=src;hits=detect(mono);
     }
+    private Music(){}
+    Music snapshot(){
+        Music copy=new Music();
+        copy.name=name;copy.pcm=pcm;copy.hits=hits;copy.original=original;copy.offset=offset;
+        return copy;
+    }
     static Music groove(){
         short[] a=new short[32*RATE];
         Random noise=new Random(109);

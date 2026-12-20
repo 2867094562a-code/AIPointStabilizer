@@ -125,8 +125,17 @@ public final class Motion {
         }
         return result;
     }
+    double[] stamps;
     public double[] sample(double[][] values,double u){
         double t=Math.max(0,Math.min(1,u))*(values.length-1);
+        if(stamps!=null&&stamps.length==values.length){
+            int k=Arrays.binarySearch(stamps,u);
+            if(k>=0)t=k;
+            else{
+                k=-k-1;
+                t=k==0?0:k==stamps.length?k-1:k-1+(u-stamps[k-1])/(stamps[k]-stamps[k-1]);
+            }
+        }
         int i=(int)t,j=Math.min(i+1,values.length-1);
         double[] a=new double[values[0].length];
         for(int l=0;l<a.length;l++)a[l]=values[i][l]+(values[j][l]-values[i][l])*(t-i);

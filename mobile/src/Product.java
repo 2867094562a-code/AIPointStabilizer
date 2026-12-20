@@ -160,6 +160,19 @@ final class Product {
                 a[j]=Motion.limit(a[j]-plus-minus,max);
             }
         }
-        return data;
+        // Suppress one-frame colour/scale glitches without losing the faster pan.
+        // Use a symmetric filter so that corrections stay aligned with the footage.
+        double[][] out=new double[data.length][4];
+        for(int i=0;i<data.length;i++)for(int j=0;j<4;j++){
+            int radius=j==3?3:j==2?2:1;
+            double sum=0,weight=0;
+            for(int k=Math.max(0,i-radius);k<=Math.min(data.length-1,i+radius);k++){
+                double d=(k-i)/(double)radius;
+                double w=Math.exp(-1.3*d*d);
+                sum+=w*data[k][j];weight+=w;
+            }
+            out[i][j]=sum/weight;
+        }
+        return out;
     }
 }

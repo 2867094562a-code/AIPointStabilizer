@@ -51,6 +51,15 @@ public final class Check {
             require(stable[1][0]<=0&&stable[1][3]>=1&&stable[1][3]<=1.22);
             double[] neutral=m.solve(i,0)[0];require(neutral[0]==0&&neutral[3]==1);
         }
+        long[] pts={4000,21000,61000,77500,1200000};
+        require(FrameTimes.position(pts,0)==0);
+        require(FrameTimes.position(pts,.041)==1.5);
+        require(FrameTimes.position(pts,.11)==3);
+        require(FrameTimes.position(pts,2)==4);
+        require(Math.abs(FrameTimes.videoTime(pts,1.26-1./60,1260)-1.2)<.00001);
+        require(FrameTimes.videoTime(pts,2,2000)==2);
+        m.stamps=new double[]{.1,.8};
+        require(Math.abs(m.sample(new double[][]{{0},{1}},.45)[0]-.5)<1e-7);
         Timeline t=new Timeline(5.461);
         t.hero=2.73;t.speeds=new double[]{1,.8,.5,.8,1};t.build();
         require(t.count()==442);

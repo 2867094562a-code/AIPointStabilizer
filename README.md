@@ -1,6 +1,6 @@
-# AI Point Stabilizer · Windows 0.5 / Android 0.6
+# AI Point Stabilizer · Windows 0.5 / Android 0.7
 
-Windows 版使用 Tk、NumPy、OpenCV 和 ncnn，支持本地跟踪、剪辑和 60 fps 输出。无需安装 CUDA 或 PyTorch。另提供独立的 [Android 试用版](mobile/README.md)，支持商品框选跟踪、五点曲线变速、音乐卡点、MiMo 视觉建议及离线 RIFE 1080p60 短片导出。下文介绍 Windows 版。
+Windows 版使用 Tk、NumPy、OpenCV 和 ncnn，支持本地跟踪、剪辑和 60 fps 输出。无需安装 CUDA 或 PyTorch。另提供独立的 [Android 试用版](mobile/README.md)，支持缩略图时间轴、点按放大、按显示时间戳预览、商品框选跟踪、五点曲线变速、音乐卡点、MiMo 视觉建议及离线 RIFE 1080p60 短片导出。下文介绍 Windows 版。
 
 ## 0.5 防抖预设
 
