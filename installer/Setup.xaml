@@ -59,7 +59,7 @@
       </StackPanel>
       <StackPanel VerticalAlignment="Bottom" Margin="28,0,0,32">
         <TextBlock Text="主体跟踪与稳定" FontSize="22" Foreground="White" FontWeight="SemiBold"/>
-        <TextBlock Text="Windows  x64     /     0.11.0" FontSize="13" Foreground="#C4DBFF" Margin="0,10,0,0"/>
+        <TextBlock Text="Windows  x64     /     0.11.1" FontSize="13" Foreground="#C4DBFF" Margin="0,10,0,0"/>
       </StackPanel>
     </Grid>
     <Grid Grid.Column="1" Margin="34,35,34,28">

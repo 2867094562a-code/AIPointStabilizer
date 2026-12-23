@@ -1,4 +1,4 @@
-# AI Point Stabilizer 0.11.0 · Windows 实测
+# AI Point Stabilizer 0.11.0 与 0.11.1 · Windows 实测
 
 ## 给云台拍摄者的建议
 
@@ -65,4 +65,13 @@ Z 轴有两类可见现象。相机前后位移会改变物体的表观大小，
 - 46 个自动测试通过。Windows 窗口使用 sphere、car2 同时裁剪，分别在不同参考帧框选，开关轨道和效果，使用整批云台步行并导出，重新打开单条和整批 .aipoint。检查了 1080×655、1320×720、1500×920 窗口。
 - Chrome 移动视口测试通过，包含局域网上传两条、去头、标记、刷新、逐条框选和批量任务完成。服务运行于本机回环地址，未用实体手机。
 - 9 个预设均通过 FFmpeg 编码和完整解码。H.264、HEVC、ProRes、FFV1、VP9 的帧率均为 60/1。音频单独测试了 PCM、FLAC、MP3、AAC。
-- 一条无声、一条带配乐，分别导出 176 和 660 帧。核对 XML 的媒体引用、剪映时间段、JSX 的模拟合成时长和高光位置。未在 Premiere、After Effects 或剪映编辑器内验收。参考 [Adobe 的 XML 交换说明](https://helpx.adobe.com/archive/en/premiere-pro/cc/2015/premiere_pro_reference.pdf#page=146)、[AE 脚本导入参数](https://ae-scripting.docsforadobe.dev/other/importoptions/) 和 [pyJianYingDraft 0.2.7 模板](https://pypi.org/project/pyjianyingdraft/0.2.7/)。剪映以 Windows 5.9 为实验目标，本机 11.9.3 的兼容性待验证。
+- 一条无声、一条带配乐，分别导出 176 和 660 帧。核对 XML 的媒体引用、剪映时间段、JSX 的模拟合成时长和高光位置。后续编辑器内验收见下节。参考 [Adobe 的 XML 交换说明](https://helpx.adobe.com/archive/en/premiere-pro/cc/2015/premiere_pro_reference.pdf#page=146)、[AE 脚本导入参数](https://ae-scripting.docsforadobe.dev/other/importoptions/) 和 [pyJianYingDraft 0.2.7 模板](https://pypi.org/project/pyjianyingdraft/0.2.7/)。模板基于 5.9 结构，实测剪映 11.9.3 能建立新的本地草稿。
+
+## 0.11.1 编辑器内验收
+
+复测 48 项自动测试全部通过，包含不同分辨率的 PR 缩放和剪映草稿目录选择。局域网双素材回归通过。
+
+- Windows Premiere Pro 26.3.2 新建独立工程，导入 Premiere.xml。两段按 001、002 顺序出现，V1 两段连续，第二段包含 A1 和 A2 波形，出现高光标记。序列总长 00:00:13:56，60 fps，保存为原生 .prproj。
+- 首次检查发现 320×240 片段在 480×360 序列内居中且四边留黑。加入 Basic Motion 的 Scale 参数，二次导入 150% 缩放后确认铺满。现按宽高比取能完整容纳素材的缩放，最高 1000%。长宽比不同的素材保留必要留边，防止裁掉内容。
+- Windows 剪映专业版 11.9.3.14945 在本地草稿根目录新建测试子目录，由本机软件自动识别。进入工程后拖动至两端片段，确认两段画面、顺序、第二段波形、60 fps 和总长 00:00:13:56。快捷入口只读取剪映配置中的目录建议，用户在标准文件夹窗口选定后才创建新的子目录。没有修改现有项目。
+- 本轮核对了时间线和音频波形，未做主观听感或编辑器二次导出测试。系统有 AE 2025 注册残留，未找到 AfterFX 或 aerender 程序，JSX 尚未完成 AE 实际导入。

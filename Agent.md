@@ -33,7 +33,7 @@
 
 ## 在这台电脑上工作
 
-源码位于 E:\AIPointStabilizer，部署副本位于 E:\Apps\AIPointStabilizer-0.11.0。只在源码目录修改代码，工作区的 dist 是可重建产物。部署副本独立于源码，不会随着 git pull 自动改变。当前用户的模型缓存在 %LOCALAPPDATA%\AIPointStabilizer。视频及 .aipoint、.aps、.apsbatch 文件归用户所有，发布时排除。
+源码位于 E:\AIPointStabilizer，部署副本位于 E:\Apps\AIPointStabilizer-0.11.1。只在源码目录修改代码，工作区的 dist 是可重建产物。部署副本独立于源码，不会随着 git pull 自动改变。当前用户的模型缓存在 %LOCALAPPDATA%\AIPointStabilizer。视频及 .aipoint、.aps、.apsbatch 文件归用户所有，发布时排除。
 
 在 PowerShell 中执行下列命令，首次配置按 README 创建虚拟环境。避免使用全局 Python 中的多份 OpenCV。
 

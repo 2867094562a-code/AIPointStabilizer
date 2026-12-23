@@ -82,7 +82,7 @@ class App(Studio):
         self.r = r
         self.retiring = []
         self.lan_host = self.lan_window = None
-        r.title("AI Point Stabilizer  ·  Windows 0.11.0")
+        r.title("AI Point Stabilizer  ·  Windows 0.11.1")
         r.configure(bg=ui.BG)
         r.minsize(1080, 655)
         r.geometry(

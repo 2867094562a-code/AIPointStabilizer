@@ -1,6 +1,7 @@
 """Create editor interchange timelines without opening or mutating any user's drafts."""
 
 import json
+import os
 import time
 import uuid
 import xml.etree.ElementTree as ET
@@ -9,10 +10,61 @@ from pathlib import Path
 TYPES = (
     "Premiere Pro · XML",
     "After Effects · JSX",
-    "剪映专业版 · 5.9 草稿（实验性）",
+    "剪映专业版 · 本地草稿",
     "以上三种工程",
 )
 DATA = Path(__file__).parent / "exchange_data"
+
+
+def draft_root():
+    """Suggest a local draft folder in a picker. Never touch the draft index."""
+    base = os.getenv("LOCALAPPDATA")
+    if not base:
+        return None
+    root = Path(base) / "JianyingPro" / "User Data"
+    settings = root / "Config" / "globalSetting"
+    try:
+        with settings.open(encoding="utf-8-sig", errors="replace") as f:
+            for line in f:
+                key, _, value = line.partition("=")
+                if key.strip() == "currentCustomDraftPath":
+                    raw = value.strip().strip('"').replace(chr(92) * 2, chr(92))
+                    candidate = Path(raw)
+                    if (
+                        candidate.is_absolute()
+                        and not candidate.drive.startswith(chr(92))
+                        and candidate.is_dir()
+                    ):
+                        return candidate
+    except OSError:
+        pass
+    default = root / "Projects" / "com.lveditor.draft"
+    return default if default.is_dir() else None
+
+
+def fit_premiere(item, source, canvas):
+    """Premiere defaults to native pixel size even for matching aspect ratios."""
+    factor = min(canvas["width"] / source["width"], canvas["height"] / source["height"])
+    if factor == 1:
+        return
+    effect = element(element(item, "filter"), "effect")
+    for key, value in (
+        ("name", "Basic Motion"),
+        ("effectid", "basic"),
+        ("effectcategory", "motion"),
+        ("effecttype", "motion"),
+        ("mediatype", "video"),
+    ):
+        element(effect, key, value)
+    scale = element(effect, "parameter", authoringApp="PremierePro")
+    for key, value in (
+        ("parameterid", "scale"),
+        ("name", "Scale"),
+        ("valuemin", 0),
+        ("valuemax", 1000),
+        ("value", f"{min(1000, 100 * factor):.9g}"),
+    ):
+        element(scale, key, value)
 
 
 def element(parent, tag, value=None, **attrs):
@@ -109,6 +161,8 @@ def premiere(folder, clips):
                     ("clipindex", len(tracks[k]) if k <= ch else len(tracks[k]) + 1),
                 ]:
                     element(link, key, v)
+            if not ch:
+                fit_premiere(item, d, clips[0])
         if d.get("marker") is not None:
             marker = element(seq, "marker")
             element(marker, "name", f"Highlight {index}")
@@ -268,7 +322,7 @@ def write(folder, clips, kind):
     (folder / "使用说明.txt").write_text(
         "请保留整个目录。每条素材可独立剪切和重排，防抖、变速和声音已合成到 Media 成片。需要改原参数请另存 AI Point 工程。\n"
         "Premiere Pro 可导入 Premiere.xml。After Effects 从文件菜单运行 AfterEffects.jsx。按首条素材的画幅创建时间线，混合画幅请复核缩放。\n"
-        "剪映 Windows 5.9 实验草稿请将整个文件夹复制到草稿目录，保留原路径的 Media。其他版本若无法识别，可直接按文件名顺序导入 Media。\n"
+        "剪映专业版请选择本地草稿目录导出，重新打开剪映后从本地草稿进入。若手工复制整个文件夹，请保留原 Media 路径。其他版本若无法识别，可按文件名顺序导入 Media。\n"
         "XML 和剪映草稿包含本机媒体绝对路径，分享前请检查。",
         encoding="utf8",
     )

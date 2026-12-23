@@ -157,6 +157,39 @@ class DeliveryTest(unittest.TestCase):
         self.assertIn("003.mp4", jsx)
         self.assertNotIn("__ITEMS__", jsx)
 
+    def test_mixed_resolution_premiere(self):
+        clips = [
+            dict(
+                file=self.root / f"{i}.mp4",
+                frames=60,
+                width=w,
+                height=h,
+                has_audio=i == 1,
+            )
+            for i, (w, h) in enumerate([(480, 360), (320, 240), (1080, 1920)])
+        ]
+        exchange.premiere(self.root, clips)
+        tree = ET.parse(self.root / "Premiere.xml")
+        items = tree.findall("sequence/media/video/track/clipitem")
+        self.assertEqual(
+            [item.findtext("filter/effect/parameter/value") for item in items],
+            [None, "150", "18.75"],
+        )
+        self.assertFalse(tree.findall("sequence/media/audio/track/clipitem/filter"))
+
+    def test_local_draft_picker(self):
+        settings = self.root / "JianyingPro" / "User Data" / "Config"
+        settings.mkdir(parents=True)
+        destination = self.root / "草稿文件夹"
+        destination.mkdir()
+        path = str(destination).replace(chr(92), chr(92) * 2)
+        (settings / "globalSetting").write_text(
+            "currentCustomDraftPath=" + path, encoding="utf8"
+        )
+        with patch.dict(os.environ, LOCALAPPDATA=str(self.root)):
+            self.assertEqual(exchange.draft_root(), destination)
+            self.assertFalse(list(destination.iterdir()))
+
     def test_cancel_preserves_file(self):
         dest = self.root / "kept.mp4"
         dest.write_bytes(b"keep")

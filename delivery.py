@@ -178,15 +178,29 @@ def dialog(a, items, *, edit_only=False, batch_mode=False, parent=None):
     projects = combo([normal, *exchange.TYPES], project)
     detail = ui.text(row(74), "", ui.DIM, 13, justify="left")
 
+    actions = row(60)
+    quick = ui.Action(
+        actions,
+        "剪映草稿目录…",
+        lambda: submit(True),
+        148,
+        kind="accent",
+        tip="在剪映本地草稿目录中选择保存位置，自动新建独立文件夹",
+    )
+
     def explain(*_):
         video = formats.FORMATS[codec.get()][1]
         projects.config(state="readonly" if video else "disabled")
+        if video and project.get() in exchange.TYPES[2:]:
+            quick.pack(side="left", padx=2)
+        else:
+            quick.pack_forget()
         if not video:
             if project.get() != normal:
                 project.set(normal)
             txt = "仅导出时间轴声音，沿用配乐或原声及已启用的变速。\n无需分析视频。"
         elif project.get() != normal:
-            txt = "每条素材生成独立成片，可在外部重排和剪切。效果已合成。\nXML 需导入，JSX 需在 AE 运行。剪映草稿以 Windows 5.9 为目标。"
+            txt = "每条素材生成独立成片，可在外部重排和剪切。效果已合成。\nXML 需导入，JSX 需在 AE 运行。剪映可选左下角的草稿目录。"
         else:
             txt = (
                 "仅剪辑，不做防抖。"
@@ -198,7 +212,6 @@ def dialog(a, items, *, edit_only=False, batch_mode=False, parent=None):
     for v in [codec, project]:
         v.trace_add("write", explain)
     explain()
-    actions = row(60)
 
     def close():
         win.destroy()
@@ -207,7 +220,7 @@ def dialog(a, items, *, edit_only=False, batch_mode=False, parent=None):
 
     win.protocol("WM_DELETE_WINDOW", close)
 
-    def submit():
+    def submit(to_drafts=False):
         preset = codec.get()
         kind = "" if project.get() == normal else project.get()
         ext, video, _ = formats.FORMATS[preset]
@@ -244,6 +257,13 @@ def dialog(a, items, *, edit_only=False, batch_mode=False, parent=None):
                 defaultextension=ext,
                 initialfile=Path(items[0]["path"]).stem + "_AI" + ext,
                 filetypes=[(preset, "*" + ext)],
+            )
+        elif to_drafts:
+            drafts = exchange.draft_root()
+            path = fd.askdirectory(
+                parent=win,
+                title="选择剪映本地草稿根目录 · 创建新草稿，重新打开剪映后查看",
+                **({"initialdir": str(drafts)} if drafts else {}),
             )
         else:
             path = fd.askdirectory(parent=win, title="选择位置 · 自动新建导出文件夹")

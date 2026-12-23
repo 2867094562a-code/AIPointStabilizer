@@ -1,4 +1,4 @@
-# AI Point Stabilizer · Windows 0.11.0 / Android 0.10.2
+# AI Point Stabilizer · Windows 0.11.1 / Android 0.10.2
 
 Windows 版使用 Tk、NumPy、OpenCV 和 ncnn，支持本地跟踪、剪辑和 60 fps 输出。无需安装 CUDA 或 PyTorch。另提供独立的 [Android 试用版](mobile/README.md)，支持缩略图时间轴、点按放大、按显示时间戳预览、商品框选跟踪、五点曲线变速、音乐卡点、MiMo 视觉建议及离线 RIFE 1080p60 短片导出。下文介绍 Windows 版。
 
@@ -10,14 +10,14 @@ Windows 版使用 Tk、NumPy、OpenCV 和 ncnn，支持本地跟踪、剪辑和 
 
 ![冲浪镜头的原始运镜与主体锁定同步对比](docs/compare-0.10.2.webp)
 
-## 0.11.0 Windows 工作流
+## 0.11.1 Windows 工作流
 
 - 多选导入 → 裁剪全部 → 逐条框选 → 保存并下一条 → 全部稳定并导出。用稳定器步行拍摄的素材可再点「整批云台步行」。详细操作见下文。
 - 「轨道」菜单分别控制音乐卡点和曲线变速的显示、启用状态。仅隐藏会给预览让出空间，效果继续生效。停用变速改为常速。停用配乐与卡点恢复原声音轨偏好及本次自动对齐前的曲线，手动拖动节点会将新曲线视为手动编辑。旧版已写入的曲线无法反推对齐前的形状。
 - Ctrl+S 保存整批工程。保存当前素材与整批工程均默认使用 .aipoint，含剪辑、选框、参考帧、轨迹、修正、配乐路径与轨道开关。仅引用媒体，请保留原片与配乐。工程经压缩和 Windows DPAPI 保护，请用原电脑的原账户打开。换机、重装系统前请先导出成片和交换工程。不能保证其他在同一账户下运行的程序绝对无法读取。兼容打开 .aps 和 .apsbatch。
 - Windows「导出」会查询本机 FFmpeg 编码器。视频支持 MP4 H.264、MP4 HEVC、MOV ProRes 422、MKV FFV1 和 WebM VP9，时间轴输出 60 fps。音频支持 WAV PCM、FLAC、MP3 320 kbps 和 M4A AAC，无需跟踪。原帧率 H.264 请从「项目」选择原速稳定导出。FFV1 无损指成片帧的编码，不能恢复源片细节。
 - 选择「附带剪辑工程」会在新目录内写入 Media 和交换文件。建议使用 MP4 H.264。每段素材均可在目标软件中剪切和重排，防抖、音轨和速度已合成。要继续调参数请另存 .aipoint。混合画幅以首条为准，导入后复核缩放。XML 和剪映草稿有本机文件路径，分享前请检查。
-- Premiere Pro 导入 Premiere.xml（Final Cut Pro 7 XML）。After Effects 通过「文件 → 脚本 → 运行脚本文件」执行 AfterEffects.jsx，再另存为原生项目。剪映 Windows 5.9 兼容草稿属于实验选项，在草稿根目录下导出或复制完整子目录并保留原 Media 路径。其他版本可按编号批量导入 Media。外部应用的实际导入需要复核，详见 [测试记录](docs/validation-0.11.0.md)。
+- Premiere Pro 导入 Premiere.xml（Final Cut Pro 7 XML）。After Effects 通过「文件 → 脚本 → 运行脚本文件」执行 AfterEffects.jsx，再另存为原生项目。剪映专业版选「剪映草稿目录…」确认本地草稿根目录，重新打开剪映，从本地草稿列表进入新工程。已在 Windows Premiere Pro 26.3.2 和剪映 11.9.3 验证两条素材导入。PR 自动按首条画幅等比例适配其余素材。AE 仅做脚本模拟验证。详见 [测试记录](docs/validation-0.11.0.md)。
 - 手机浏览器连接 Windows 主机也能逐条框选及批量稳定，输出 H.264 MP4。Android 独立安装包仍是 0.10.2。
 
 ## 0.10.2 剪辑修复
@@ -36,7 +36,7 @@ Windows 版使用 Tk、NumPy、OpenCV 和 ncnn，支持本地跟踪、剪辑和 
 
 ## 安装与操作
 
-Windows 10/11 x64 用户可运行 AI-Point-Setup-0.11.0-x64.exe，为当前用户安装到新目录。安装向导需要 .NET Framework 4.8。压缩版可直接解压使用。两种方式均需 PATH 中的 ffmpeg 和 ffprobe 才能完整导出。安装程序不下载模型。卸载请从 Windows 的已安装应用进入，个人素材、项目和用户目录中的模型及偏好独立保留。
+Windows 10/11 x64 用户可运行 AI-Point-Setup-0.11.1-x64.exe，为当前用户安装到新目录。安装向导需要 .NET Framework 4.8。压缩版可直接解压使用。两种方式均需 PATH 中的 ffmpeg 和 ffprobe 才能完整导出。安装程序不下载模型。卸载请从 Windows 的已安装应用进入，个人素材、项目和用户目录中的模型及偏好独立保留。
 
 1. 在左侧素材库导入视频并设置入点与出点，在保留片段内选取清晰的一帧。
 2. 在右侧「主体跟踪」选择代理分辨率。使用「识别 / 自定义主体」浏览当前帧的人脸、包装、色彩、标签和轮廓候选，或命名后手动画框。名称是本片段的标记，图像识别使用选框内容。每个片段同时跟踪一个主体，多点可用于同一主体。
