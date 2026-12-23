@@ -32,7 +32,7 @@
 
 ## 在这台电脑上工作
 
-源码位于 E:\AIPointStabilizer，部署副本位于 E:\Apps\AIPointStabilizer-0.9.0。只在源码目录修改代码，工作区的 dist 是可重建产物。部署副本独立于源码，不会随着 git pull 自动改变。当前用户的模型缓存在 %LOCALAPPDATA%\AIPointStabilizer。视频和 .aps 文件归用户所有，发布时排除。
+源码位于 E:\AIPointStabilizer，部署副本位于 E:\Apps\AIPointStabilizer-0.10.0。只在源码目录修改代码，工作区的 dist 是可重建产物。部署副本独立于源码，不会随着 git pull 自动改变。当前用户的模型缓存在 %LOCALAPPDATA%\AIPointStabilizer。视频和 .aps 文件归用户所有，发布时排除。
 
 在 PowerShell 中执行下列命令，首次配置按 README 创建虚拟环境。避免使用全局 Python 中的多份 OpenCV。
 
@@ -99,3 +99,10 @@ git status --short
 
 先阅读 LAN.md。使用 python -m unittest discover，再用 --lan 测试独立打包的 EXE。验证网页上传、框选、60 fps 下载、停止并重新开启服务，以及 MCP 初始化、列出工具、取消和删除。打包时包含 web 静态资源、Waitress 及其许可。保留主入口的 freeze_support，避免启动处理子进程时弹出重复窗口。
 服务只绑定选定网卡的私有 IPv4 地址。保留来源、子网、容量与参数检查。局域网不做配对，不允许指定主机路径、任意 URL 或访问主机大模型密钥。发布前排除真实视频、任务标识和本机地址。
+
+
+## 0.10 维护要点
+
+- subjects.py 与 mobile/src/Subjects.java 生成本地候选框。boxtrack.py 与 mobile/src/Product.java 管理框内特征、短时遮挡与尺寸。桌面跟踪表的前五列兼容旧工程，框选另有水平和垂直框尺寸比例。更新预览时保留五列数据的回退路径。安卓中心数组附加两个比例及质量值。
+- 桌面主要操作在左右侧栏，检查 1080×655 和 1360×808、两个主题与两个页签。图标使用透明蒙版，安卓图标按钮按内容宽度居中。检查小框拒绝、双向追踪、切换素材、裁剪和回读工程。不得上传样片或用户配置。
+- 运行 python -m unittest discover，然后执行 build.ps1、installer/build.ps1。安装版和便携版来自同一 ZIP。Android 的本机检查见 mobile/test/run.ps1。修改界面后运行浏览器回归，测试局域网主体候选、触摸取消与批量提交。

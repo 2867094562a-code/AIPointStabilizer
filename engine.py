@@ -241,17 +241,24 @@ def _pass(path, points, box, progress, width, product, start, back, meta):
                     rect = tuple(map(int, np.array(box) * [w, h, w, h]))
                     if min(rect[2:]) < 10:
                         raise ValueError("请扩大选框")
-                    cfg = cv.TrackerVit_Params()
-                    cfg.net = model()
-                    tracker = cv.TrackerVit_create(cfg)
-                    tracker.init(f, rect)
-                    if product:
-                        from product import Landmark
+                    from boxtrack import BoxTracker, smooth_boxes
 
-                        landmark = Landmark(f, rect)
+                    tracker = None
+                    try:
+                        cfg = cv.TrackerVit_Params()
+                        cfg.net = model()
+                        tracker = cv.TrackerVit_create(cfg)
+                        tracker.init(f, rect)
+                    except (OSError, cv.error, ValueError, AttributeError):
+                        tracker = None
+                    target = BoxTracker(f, g, A, np.array(box[2:]) * [w, h], tracker)
+                    rect = target.rect(g.shape)
+                    if product:
                         from shape_track import Region, outline, fuse
 
-                        region = Region(f, rect)
+                        region = Region(
+                            f, tuple(map(int, np.array(box) * [w, h, w, h]))
+                        )
                 p = (
                     np.float32(np.array(points) * [w, h])
                     if direct
@@ -280,34 +287,25 @@ def _pass(path, points, box, progress, width, product, start, back, meta):
                 if not direct and count < 4:
                     M = np.eye(3)
                     score = 0
+                Tprev = T
                 T = M @ T
                 if box:
-                    found, r = tracker.update(f)
-                    if product:
-                        predicted = (T @ [*A, 1])[:2]
-                        vit_center = (
-                            np.array(r[:2]) + np.array(r[2:]) / 2 if found else None
-                        )
-                        center, score = landmark.refine(f, predicted, vit_center, score)
-                        adj = center - predicted
-                        T[:2, 2] += adj
-                        wh = landmark.wh
-                        upper = np.clip(center - wh / 2, 0, [w, h] - wh)
-                        rect = tuple(map(int, [*upper, *wh]))
-                    elif found:
-                        rect = r
-                        center = np.array(r[:2]) + np.array(r[2:]) / 2
-                        weight = 0.18 if score > 0.45 else 1.0
-                        T[:2, 2] += weight * (center - (T @ [*A, 1])[:2])
-                        score = max(score, float(tracker.getTrackingScore()))
+                    center, score, reliable = target.advance(f, g, M, score, count)
+                    if not reliable or score < 0.35:
+                        T = Tprev.copy()
+                    predicted = (T @ [*A, 1])[:2]
+                    adj = center - predicted
+                    T[:2, 2] += adj
+                    rect = target.rect(g.shape)
                     p = corners(g, rect)
                 elif direct:
                     p = cv.transform(p[None], M[:2])[0]
                     p[good] = q[good]
                 else:
                     p = corners(g)
-            if product:
+            if box:
                 corrections.append(adj)
+            if product:
                 # Estimate depth from the visible body, independently of lid rotation.
                 dz = np.nan
                 if prev is not None and region.wh[1] > region.wh[0] and outlines[-1]:
@@ -332,6 +330,7 @@ def _pass(path, points, box, progress, width, product, start, back, meta):
                     np.arctan2(T[1, 0], T[0, 0]),
                     np.log(max(1e-6, np.linalg.norm(T[:2, 0]))),
                     score,
+                    *(target.scale if box else []),
                 ]
             )
             if len(rows) % 4 == 0:
@@ -339,13 +338,13 @@ def _pass(path, points, box, progress, width, product, start, back, meta):
         if len(rows) < max(1, n - 1):
             raise ValueError("视频提前结束，请先转为恒定帧率 MP4")
         rows = np.array(rows)
+        if box:
+            smooth_boxes(rows, corrections, fps)
         if product:
-            offset = np.cumsum(corrections, axis=0)
-            rows[:, :2] += (
-                cv.GaussianBlur(offset, (1, 31), 4, borderType=cv.BORDER_REPLICATE)
-                - offset
-            )
+            # Outline fusion measures roll/depth. Respect the user's chosen centre.
+            pos = rows[:, :2].copy()
             rows = fuse(rows, outlines, fps)
+            rows[:, :2] = pos
             dz = np.asarray(depth_steps)
             if np.isfinite(dz).mean() > 0.7:
                 from shape_track import blur

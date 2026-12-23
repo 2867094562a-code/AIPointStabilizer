@@ -204,7 +204,7 @@ def rpc(jobs, url, ip, body):
         result["result"] = dict(
             protocolVersion=version if version in VERSIONS else VERSIONS[0],
             capabilities={"tools": {"listChanged": False}},
-            serverInfo={"name": "ai-point-lan", "version": "0.9.0"},
+            serverInfo={"name": "ai-point-lan", "version": "0.10.0"},
             instructions="Use a video id from the web page or video_upload. Never pass server paths. Poll video_status until ready, then video_stabilize and poll until done.",
         )
     elif method == "ping":
@@ -405,7 +405,7 @@ class Host:
                     raise Problem("请选择 MP4 或 MOV", 415)
                 return status(jobs.receive(stream, size, ip))
             match = re.fullmatch(
-                r"/api/([a-zA-Z0-9_-]{24})(?:/(poster|render|download|cancel|delete))?",
+                r"/api/([a-zA-Z0-9_-]{24})(?:/(poster|subjects|render|download|cancel|delete))?",
                 path,
             )
             if match:
@@ -418,13 +418,26 @@ class Host:
                         jobs.submit(key, data)
                         return status(key)
                     return respond(jobs.remove(key, action == "cancel"))
-                if method == "GET" and action == "poster":
+                if method == "GET" and action in ("poster", "subjects"):
                     query = env.get("QUERY_STRING", "")
                     if query and not re.fullmatch("anchor=[0-9]{1,5}", query):
                         raise Problem("参考帧无效")
-                    return respond(
-                        jobs.frame(key, int(query[7:] or 0)), kind="image/jpeg"
-                    )
+                    jpg = jobs.frame(key, int(query[7:] or 0))
+                    if action == "subjects":
+                        import numpy as np
+                        import cv2 as cv
+                        from subjects import candidates
+
+                        return respond(
+                            {
+                                "choices": candidates(
+                                    cv.imdecode(
+                                        np.frombuffer(jpg, np.uint8), cv.IMREAD_COLOR
+                                    )
+                                )
+                            }
+                        )
+                    return respond(jpg, kind="image/jpeg")
                 if method in ("GET", "HEAD") and action in ("poster", "download"):
                     with jobs.lock:
                         a = jobs.find(key)

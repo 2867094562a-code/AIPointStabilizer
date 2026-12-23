@@ -101,27 +101,27 @@ final class Lanes extends View {
 final class Target extends View {
     final Studio s;
     final Paint p=new Paint(Paint.ANTI_ALIAS_FLAG);
-    boolean drawing;
+    boolean drawing,dragging;
     float ax,ay,x,y;
     Target(Studio owner){super(owner);s=owner;}
     @Override public boolean onTouchEvent(MotionEvent e){
         if(!drawing||s.busy||s.product==null)return false;
-        x=Math.max(0,Math.min(1,(e.getX()-s.screen.getLeft())/s.screen.getWidth()));
-        y=Math.max(0,Math.min(1,(e.getY()-s.screen.getTop())/s.screen.getHeight()));
-        if(e.getAction()==MotionEvent.ACTION_DOWN){ax=x;ay=y;}
-        if(e.getAction()==MotionEvent.ACTION_UP){
-            if(Math.abs(x-ax)<.05||Math.abs(y-ay)<.04){s.note("选框太小，请重新拖动");}
-            else{
-                drawing=false;
-                final double[] box={Math.min(ax,x),Math.min(ay,y),Math.abs(ax-x),Math.abs(ay-y)};
-                s.setBusy(true);s.note("正在锁定商品…");
-                s.worker.execute(()->{
-                    try{
-                        s.product.track(box,false,s.anchorIndex);
-                        s.runOnUiThread(()->{s.raw=false;s.comparison();s.amount=95;s.setBusy(false);s.select(4);});
-                    }catch(Exception ex){s.fail("锁定失败，请重新框选");}
-                });
-            }
+        int action=e.getActionMasked();
+        if(action==MotionEvent.ACTION_CANCEL||e.getPointerCount()!=1){dragging=false;invalidate();return true;}
+        float w=s.screen.getWidth(),h=s.screen.getHeight();
+        if(w<=0||h<=0)return false;
+        float u=(e.getX()-s.screen.getLeft())/w,v=(e.getY()-s.screen.getTop())/h;
+        if(action==MotionEvent.ACTION_DOWN){
+            if(u<0||u>1||v<0||v>1)return true;
+            ax=u;ay=v;dragging=true;
+        }
+        if(!dragging)return true;
+        x=Math.max(0,Math.min(1,u));y=Math.max(0,Math.min(1,v));
+        if(action==MotionEvent.ACTION_UP){
+            dragging=false;
+            if(Math.abs(x-ax)*s.product.w<7||Math.abs(y-ay)*s.product.h<7)
+                s.note("选框太小，请重新拖动，原跟踪已保留");
+            else s.trackBox(new double[]{Math.min(ax,x),Math.min(ay,y),Math.abs(ax-x),Math.abs(ay-y)},s.pending,s.anchorIndex);
         }
         invalidate();return true;
     }
@@ -130,15 +130,17 @@ final class Target extends View {
         float w=s.screen.getWidth(),h=s.screen.getHeight();
         c.translate(s.screen.getLeft(),s.screen.getTop());
         c.clipRect(0,0,w,h);
-        RectF r;
+        RectF r;boolean weak=false;
         if(drawing){
+            if(!dragging)return;
             r=new RectF(Math.min(ax,x)*w,Math.min(ay,y)*h,Math.max(ax,x)*w,Math.max(ay,y)*h);
         }else{
             double u=s.ready?s.position*1000/s.ms:0;
             double[] pos=s.motion.sample(s.product.centers,u);
             double[] box=s.product.roi;
             float cx=(float)(pos[0]*w/s.motion.w),cy=(float)(pos[1]*h/s.motion.h);
-            float dx=(float)(box[2]*w*.5),dy=(float)(box[3]*h*.5);
+            weak=pos[4]<.35;
+            float dx=(float)(box[2]*w*.5*pos[2]),dy=(float)(box[3]*h*.5*pos[3]);
             r=new RectF(cx-dx,cy-dy,cx+dx,cy+dy);
             if(!s.raw&&s.data!=null)Render.transform(s.motion.sample(s.data,u),(int)w,(int)h).mapRect(r);
         }
@@ -146,7 +148,7 @@ final class Target extends View {
         p.setColor(0xbfffffff);
         p.setStrokeWidth(s.dp(1));
         c.drawRoundRect(r,10,10,p);
-        p.setStrokeWidth(s.dp(2.5f));p.setColor(0xffffd60a);
+        p.setStrokeWidth(s.dp(2.5f));p.setColor(weak?0xffff674c:0xffffd60a);
         p.setStrokeCap(Paint.Cap.ROUND);
         for(int i=0;i<4;i++){
             c.save();c.scale((i&1)==0?1:-1,(i&2)==0?1:-1,r.centerX(),r.centerY());

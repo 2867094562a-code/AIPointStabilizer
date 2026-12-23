@@ -11,7 +11,7 @@
 <body>
 <header><div class="brand"><svg viewBox="0 0 24 24" width="30" height="30" aria-hidden="true"><path d="M3 8V4Q3 3 4 3H8M16 3H20Q21 3 21 4V8M21 16V20Q21 21 20 21H16M8 21H4Q3 21 3 20V16"/><circle cx="12" cy="12" r="3.6"/></svg>AI Point</div>
 <span id="online">局域网主机</span>
-<button id="new">＋ 导入</button></header>
+<button id="theme">晨雾</button><button id="new">＋ 导入</button></header>
 <main>
 <section id="viewer">
 <div id="library" hidden><div class="row"><label for="clips">素材库</label><select id="clips"></select></div>
@@ -43,13 +43,16 @@
 <p id="error" role="alert"></p>
 </section>
 <section id="panel">
-<div class="meta"><h2>防抖设置</h2><span>60 fps</span></div>
+<div class="meta"><h2>主体与防抖</h2><span>60 fps</span></div>
 <fieldset id="controls">
 <div class="row"><label for="profile">防抖预设</label><select id="profile">
 <option>手持轻稳</option><option>步行强稳</option><option>横移跟拍</option><option>定机位</option><option>低裁切</option><option>商品环绕</option><option>盒装防抖</option>
 </select></div>
 <div class="row"><label for="quality">跟踪画质</label><select id="quality"><option value="480">快速代理 480</option><option value="800" selected>标准 800</option><option value="1280">精细 1280</option></select></div>
 <div id="modes" class="segment"><button data-mode="auto">全局</button><button data-mode="point">单点</button><button data-mode="multi">多点</button><button data-mode="box">框选</button></div>
+<div class="finder"><button id="detect">识别主体</button><button id="custom">自定义框选</button></div>
+<div id="choices" hidden></div>
+<input id="subject" hidden maxlength="18" aria-label="自定义主体名称" placeholder="输入名称，再在画面上拖框">
 <p id="hint">自动跟踪画面特征，保留自然运镜。</p>
 <div class="row"><label for="strength">稳定强度</label><output id="amount">80%</output></div>
 <input type="range" id="strength" min="0" max="100" value="80">

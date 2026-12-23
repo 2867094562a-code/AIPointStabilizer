@@ -30,7 +30,7 @@ class Studio:
             w = max(12, bar.winfo_width())
             x = 6 + (w - 12) * (var.get() - low) / (high - low)
             bar.delete("all")
-            bar.create_line(6, 12, w - 6, 12, fill="#41424b", width=4, capstyle="round")
+            bar.create_line(6, 12, w - 6, 12, fill=ui.LINE, width=4, capstyle="round")
             bar.create_line(6, 12, x, 12, fill=ACC, width=4, capstyle="round")
             ui.surface(bar, x - 6, 6, 12, 12, 6, FG)
             label.config(text=f"{var.get()}%")
@@ -49,6 +49,7 @@ class Studio:
             self.update()
 
         var.trace_add("write", redraw)
+        bar.redraw_slider = redraw
         bar.bind("<Configure>", redraw)
         for k in ("<Button-1>", "<B1-Motion>"):
             bar.bind(k, slide)
@@ -126,9 +127,9 @@ class Studio:
         self.count.config(text=str(len(self.paths)))
         c.config(scrollregion=(0, 0, w, max(h, len(self.paths) * 80)))
         if not self.paths:
-            ui.rounded(c, 0, 0, w, h, 13, "#242426")
+            ui.rounded(c, 0, 0, w, h, 13, ui.GRAY)
             c.create_image(
-                w / 2, h / 2 - 13, image=ui.symbol(c, "film", DIM, "#242426", 25)
+                w / 2, h / 2 - 13, image=ui.symbol(c, "film", DIM, ui.GRAY, 25)
             )
             c.create_text(
                 w / 2, h / 2 + 15, text="添加视频", font=ui.face(), fill=ui.BLUE
@@ -154,7 +155,7 @@ class Studio:
                 w - 2,
                 75,
                 11,
-                ui.TINT if active else "#252527",
+                ui.TINT if active else ui.GRAY,
                 outline=BLUE if active else "",
             )
             c.create_image(40, y + 39, image=thumb)
@@ -549,7 +550,7 @@ class Studio:
             (118, 53, "曲线变速", "curve", BLUE),
             (175, 25, "运动轨迹", "beats", DIM),
         ]:
-            ui.rounded(c, left, y, w, h, 6, "#101012")
+            ui.rounded(c, left, y, w, h, 6, ui.INK)
             c.create_image(25, y + h / 2, image=ui.symbol(c, glyph, col, PANEL, 18))
             txt(43, y + h / 2, title, FG, size=-13)
         if not self.path or not self.cut:
@@ -559,7 +560,7 @@ class Studio:
                 (145, "上下拖动节点调整速度"),
                 (187, "分析后显示运动轨迹"),
             ]:
-                txt(left + w / 2, y, title, "#85858c", a="center", size=-12)
+                txt(left + w / 2, y, title, ui.DIM, a="center", size=-12)
             return
         d = self.cut
         a, b = d["start"], d["end"]
@@ -596,7 +597,7 @@ class Studio:
         for l, r in ((left, x1), (x2, left + w)):
             if r > l + 1:
                 c.create_rectangle(
-                    l, 26, r, 72, fill="#101016", outline="", stipple="gray50"
+                    l, 26, r, 72, fill=ui.LINE, outline="", stipple="gray50"
                 )
         c.create_rectangle(x1, 26, x2, 72, outline=BLUE, width=2)
         for x in (x1, x2):

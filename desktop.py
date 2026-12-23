@@ -8,18 +8,87 @@ import numpy as np
 
 import rhythm
 
-BG = "#0b0b0d"
-PANEL = "#1c1c1e"
-GRAY = "#2c2c2e"
-FG = "#f5f5f7"
-DIM = "#ababaf"
-ACC = "#007aff"
-BLUE = "#55afff"
-GREEN = "#54da90"
-GOLD = "#ffd60a"
-LINE = "#363639"
-TINT = "#12304d"
-INK = "#08080a"
+import os, sys
+from pathlib import Path
+
+# Colors are shared with the timeline. Theme changes never re-open the video.
+KEYS = "BG PANEL GRAY FG DIM ACC BLUE GREEN GOLD LINE TINT INK".split()
+PALETTES = [
+    "#09111e #142034 #213149 #f4f8ff #a7bbd4 #0a73f5 #74caff #59e2bf #ffd54e #2e415b #163d62 #080f1c".split(),
+    "#e3edf8 #f7fbff #e2edf9 #122540 #4e6581 #0767df #005fbd #007b64 #be6b00 #cad9eb #d2e8ff #eaf3fe".split(),
+]
+THEME_FILE = (
+    Path(os.getenv("LOCALAPPDATA", Path.home())) / "AIPointStabilizer" / "daylight"
+)
+light = THEME_FILE.exists()
+BG, PANEL, GRAY, FG, DIM, ACC, BLUE, GREEN, GOLD, LINE, TINT, INK = PALETTES[light]
+
+
+def toggle_theme(app):
+    global light
+    old = PALETTES[light]
+    light = not light
+    new = PALETTES[light]
+    replace = dict(zip(old, new))
+    globals().update(zip(KEYS, new))
+    for key in KEYS:
+        if hasattr(sys.modules["studio"], key):
+            setattr(sys.modules["studio"], key, globals()[key])
+    try:
+        THEME_FILE.parent.mkdir(parents=True, exist_ok=True)
+        if light:
+            THEME_FILE.touch()
+        else:
+            THEME_FILE.unlink(missing_ok=True)
+    except OSError:
+        app.note("本次主题已切换，偏好保存失败")
+
+    def visit(widget):
+        for attr in (
+            "background",
+            "foreground",
+            "activeforeground",
+            "activebackground",
+            "highlightbackground",
+            "troughcolor",
+        ):
+            try:
+                old = str(widget.cget(attr))
+                if old in replace:
+                    widget.configure(**{attr: replace[old]})
+            except tk.TclError:
+                pass
+        if hasattr(widget, "redraw_slider"):
+            widget.redraw_slider()
+        if hasattr(widget, "glass_bar"):
+            widget.delete("all")
+            surface(widget, 0, 0, widget.glass_bar, 32, 10, GRAY)
+        if hasattr(widget, "round_tiles"):
+            for tile in widget.round_tiles:
+                tile.destroy()
+            round_panel(widget)
+        if isinstance(widget, Action):
+            widget.paint()
+        elif isinstance(widget, tk.Canvas):
+            for item in widget.find_all():
+                for attr in ("fill", "outline"):
+                    try:
+                        old = widget.itemcget(item, attr)
+                        if old in replace:
+                            widget.itemconfigure(item, **{attr: replace[old]})
+                    except tk.TclError:
+                        pass
+        for child in widget.winfo_children():
+            visit(child)
+
+    visit(app.r)
+    app.refresh_library()
+
+    app.draw()
+    if app.path:
+        app.drawtime()
+
+
 FONT = "Microsoft YaHei UI"
 
 
@@ -84,6 +153,20 @@ def surface(c, x, y, w, h, r, fill, outline=None, knob=None):
         image = blend(np.array(rgb(c["bg"])), outline or fill, edge)
         if outline:
             image = blend(image, fill, edge - 1.5)
+        # Curved inner reflection and a soft, directional specular rim.
+        if knob is None and r >= 7 and fill != INK:
+            nx = (xx + 0.5) / w
+            ny = (yy + 0.5) / h
+            rim = np.exp(-np.maximum(edge, 0) / 1.25) * np.clip(edge, 0, 1)
+            glint = np.exp(-(((nx - 0.21 + ny * 0.09) / 0.34) ** 2))
+            shine = (0.18 + 0.52 * glint) * (1 - ny) + 0.28 * nx * ny
+            image = blend(
+                image,
+                "#ffffff",
+                rim * shine
+                + np.clip(edge, 0, 1) * (0.055 + 0.045 * glint) * (1 - ny) ** 2,
+            )
+            image = blend(image, "#70caff", rim * 0.19 * ny)
         if knob is not None:
             image = blend(
                 image,
@@ -104,11 +187,11 @@ def symbol(owner, name, color, bg, size=18):
     root = owner.winfo_toplevel()
     if not hasattr(root, "_symbols"):
         root._symbols = {}
-    key = (name, color, bg, size)
+    key = (name, color, size)
     if key in root._symbols:
         return root._symbols[key]
-    img = np.full((120, 120, 3), rgb(bg), np.uint8)
-    col = rgb(color)
+    img = np.zeros((120, 120), np.uint8)
+    col = 255
 
     def point(x, y):
         return round(5 * x), round(5 * y)
@@ -233,12 +316,16 @@ def symbol(owner, name, color, bg, size=18):
         circle(12, 11, 2.4, True)
     else:
         raise ValueError(name)
+    # Center the painted bounds before downsampling. Transparent corners preserve
+    # the underlying button's rim, including its hover and focus states.
+    x, y, w, h = cv.boundingRect((img > 64).astype(np.uint8))
+    affine = np.float32([[1, 0, (120 - w) / 2 - x], [0, 1, (120 - h) / 2 - y]])
+    mask = cv.warpAffine(img, affine, (120, 120))
+    rgba = np.empty((size, size, 4), np.uint8)
+    rgba[:, :, :3] = rgb(color)
+    rgba[:, :, 3] = cv.resize(mask, (size, size), interpolation=cv.INTER_AREA)
     icon = tk.PhotoImage(
-        master=root,
-        data=cv.imencode(
-            ".ppm", cv.resize(img, (size, size), interpolation=cv.INTER_AREA)
-        )[1].tobytes(),
-        format="PPM",
+        master=root, data=cv.imencode(".png", rgba)[1].tobytes(), format="png"
     )
     root._symbols[key] = icon
     return icon
@@ -251,11 +338,11 @@ def row(parent, height, bg=None, **pack):
     return f
 
 
-def text(parent, caption, color=FG, size=13, bold=False, side="left", **kw):
+def text(parent, caption, color=None, size=13, bold=False, side="left", **kw):
     widget = tk.Label(
         parent,
         text=caption,
-        fg=color,
+        fg=color or FG,
         bg=parent["bg"],
         font=face(size, bold),
         bd=0,
@@ -393,16 +480,17 @@ class Action(tk.Canvas):
         color = FG
         base = self["bg"]
         if mode == "primary":
+            color = "#ffffff"
             base = "#0063d6" if self.down else "#2892ff" if hover else ACC
         elif mode == "cancel":
             base = "#d83c38"
         elif mode == "accent":
-            base = "#19416a" if hover else TINT
+            base = GRAY if hover else TINT
             color = BLUE
         elif mode == "quiet":
-            base = "#38383c" if hover else GRAY
+            base = LINE if hover else GRAY
         elif mode == "segment":
-            base = "#525256" if self.active else "#39393c" if hover else self["bg"]
+            base = LINE if self.active else TINT if hover else self["bg"]
             color = FG if self.active or hover else DIM
         elif mode == "play":
             base = "#dddddf" if hover else FG
@@ -412,51 +500,42 @@ class Action(tk.Canvas):
         elif mode == "hud":
             color = BLUE if self.active else DIM
         elif hover:
-            base = "#303035"
+            base = GRAY
         if mode == "mode":
             color = BLUE if self.active else FG if hover else DIM
-            disk = TINT if self.active else "#3a3a3c" if hover else GRAY
-            d = min(h - 21, 38, w - 3)
-            x = w / 2
-            y = (h - 19) / 2
-            surface(
-                self,
-                x - d / 2,
-                y - d / 2,
-                d,
-                d,
-                d / 2,
-                disk,
-                BLUE if self.active else None,
+            disk = TINT if self.active or hover else GRAY
+            d = 2 * (min(h - 21, 38, w - 4) // 2)
+            left = (w - d) // 2
+            top = max(0, (h - d - 20) // 2)
+            cx, cy = left + d // 2, top + d // 2
+            surface(self, left, top, d, d, d / 2, disk, BLUE if self.active else None)
+            self.create_image(cx, cy, image=symbol(self, self.glyph, color, disk, 20))
+            self.create_text(
+                cx, top + d + 11, text=self.caption, font=face(12), fill=color
             )
-            self.create_image(x, y, image=symbol(self, self.glyph, color, disk, 21))
-            self.create_text(x, h - 10, text=self.caption, font=face(12), fill=color)
         else:
             if base != self["bg"]:
                 surface(self, 0, 0, w, h, min(w / 2, h / 2, self.radius), base)
-            x = w / 2
+            style = face(self.font_size, mode == "primary")
+            length = (
+                tkfont.Font(root=self, font=style).measure(self.caption)
+                if self.caption
+                else 0
+            )
+            icon_size = (20 if mode == "play" else 18) if self.glyph else 0
+            gap = 6 if self.glyph and self.caption else 0
+            x = (w - icon_size - gap - length) // 2
             if self.glyph:
-                n = 18 if mode != "play" else 21
-                length = (
-                    tkfont.Font(
-                        root=self, font=face(self.font_size, mode == "primary")
-                    ).measure(self.caption)
-                    if self.caption
-                    else 0
-                )
                 self.create_image(
-                    x - ((length + 6) / 2 if length else 0),
-                    h / 2,
-                    image=symbol(self, self.glyph, color, base, n),
+                    x,
+                    (h - icon_size) // 2,
+                    anchor="nw",
+                    image=symbol(self, self.glyph, color, base, icon_size),
                 )
-                x += (n + 6) / 2
+                x += icon_size + gap
             if self.caption:
                 self.create_text(
-                    x,
-                    h / 2,
-                    text=self.caption,
-                    fill=color,
-                    font=face(self.font_size, mode == "primary"),
+                    x, h // 2, anchor="w", text=self.caption, fill=color, font=style
                 )
         if self.focus_get() == self:
             rounded(self, 1, 1, w - 2, h - 2, self.radius, "", outline=BLUE, width=2)
@@ -514,6 +593,7 @@ def segments(parent, items, fn, default, width, side="left"):
         bar.pack(side=side)
     else:
         bar.place(relx=0.5, rely=0.5, anchor="center")
+    bar.glass_bar = width
     surface(bar, 0, 0, width, 32, 10, GRAY)
     buttons = []
     for i, title in enumerate(items):
@@ -537,20 +617,21 @@ def segments(parent, items, fn, default, width, side="left"):
 
 
 def toolbar(app, root, menus):
-    top = row(root, 58, BG, padx=14)
-    logo = text(top, "")
-    logo.configure(image=symbol(logo, "target", BLUE, BG, 31))
-    text(top, "AI Point", size=19, bold=True).pack_configure(padx=(8, 20))
+    top = row(root, 68, BG, padx=18)
+    app.brand = logo = text(top, "")
+    logo.configure(image=app.mark)
+    text(top, "AI Point", size=20, bold=True).pack_configure(padx=(9, 0))
+    tk.Frame(top, width=1, height=22, bg=LINE).pack(side="left", padx=23)
     for name, entries in menus:
         b = tk.Menubutton(
             top,
-            text=name,
+            text=("项目" if name == "文件" else name),
             bg=BG,
             fg=FG,
             activebackground=GRAY,
             activeforeground=FG,
             font=face(13),
-            padx=11,
+            padx=15,
             pady=5,
             relief="flat",
             bd=0,
@@ -561,6 +642,17 @@ def toolbar(app, root, menus):
         )
         for title, fn in entries:
             menu.add_command(label=title, command=fn)
+        if name == "设置":
+            import batch
+
+            menu.add_separator()
+            menu.add_command(
+                label="切换主题    晨雾 / 月夜", command=lambda: toggle_theme(app)
+            )
+            proxy = tk.Menu(menu, tearoff=0, bg=PANEL, fg=FG)
+            for width, caption in batch.QUALITY.items():
+                proxy.add_radiobutton(label=caption, variable=app.quality, value=width)
+            menu.add_cascade(label="跟踪代理", menu=proxy)
         b.config(menu=menu)
         b.pack(side="left")
     action(
@@ -569,7 +661,7 @@ def toolbar(app, root, menus):
         app.export_timeline,
         114,
         "right",
-        4,
+        9,
         icon="upload",
         kind="primary",
         height=36,
@@ -581,18 +673,14 @@ def toolbar(app, root, menus):
         app.edit,
         100,
         "right",
-        5,
+        9,
         icon="star",
         kind="accent",
         radius=18,
         height=36,
     )
-    app.lan_btn = action(top, "局域网", app.lan, 80, "right", kind="link")
-    action(top, "模型服务", app.api, 99, "right", 5, icon="sliders")
-    action(
-        top, "导入视频", app.load, 100, "right", 5, icon="plus", kind="link", size=14
-    )
     st = row(root, 28, BG, side="bottom", padx=18)
+    app.lan_btn = action(st, "局域网", app.lan, 84, "right", kind="link", height=26)
     app.network_label = text(st, "●   本地模式", GREEN, 12)
     app.cache_label = text(st, "GPU 自动  ·  轻量预览", DIM, 12)
     app.cache_label.pack_configure(padx=18)
@@ -605,6 +693,7 @@ def round_panel(panel, radius=15):
     # Corners stay in the padding and do not cover the content or steal gestures.
     y, x = np.ogrid[:radius, :radius]
     alpha = (radius + 0.5 - np.hypot(radius - x - 0.5, radius - y - 0.5)).clip(0, 1)
+    panel.round_tiles = []
     corners = np.array(rgb(BG)) + (np.array(rgb(PANEL)) - rgb(BG)) * alpha[:, :, None]
     for j in range(4):
         tile = np.rot90(corners.astype(np.uint8), j)
@@ -612,6 +701,7 @@ def round_panel(panel, radius=15):
             master=panel, data=cv.imencode(".ppm", tile)[1].tobytes(), format="PPM"
         )
         corner = tk.Label(panel, image=img, bd=0, padx=0, pady=0, highlightthickness=0)
+        panel.round_tiles.append(corner)
         corner.tile = img
         corner.place(
             relx=int(j >= 2),
@@ -627,24 +717,39 @@ def sidebar(app, parent):
     panel.pack_propagate(False)
     round_panel(panel)
     app.sidebar = panel
-    header = row(panel, 40)
+    header = row(panel, 48)
     text(header, "素材库", size=16, bold=True)
     app.count = text(header, "0", DIM, 13)
-    app.count.pack_configure(padx=9)
-    action(header, "", app.load, 30, "right", kind="link", icon="plus", tip="导入视频")
-    action(header, "批量分析", app.batch, 80, "right", kind="accent", height=29)
-    buttons = row(panel, 43, side="bottom")
-    action(buttons, "打开项目", app.open_project, 101, kind="quiet", icon="folder")
-    action(buttons, "保存项目", app.save, 101, "right", kind="quiet", icon="save")
+    app.count.pack_configure(padx=8)
+    action(
+        header,
+        "导入",
+        app.load,
+        80,
+        "right",
+        kind="accent",
+        icon="plus",
+        height=32,
+        radius=16,
+        tip="添加一条或多条素材",
+    )
+    bottom = row(panel, 50, side="bottom")
+    action(
+        bottom, "批量分析", app.batch, 209, kind="quiet", height=38, radius=14
+    ).pack_configure(expand=True, fill="x")
     app.library(panel)
-    rule(panel, 3)
-    header = row(panel, 31)
-    text(header, "跟踪点", size=15, bold=True)
+    app.shelf.pack_configure(fill="both", expand=True, pady=5)
+
+
+def target_status(app, panel):
+    rule(panel, 6)
+    header = row(panel, 36)
+    text(header, "当前目标", size=15, bold=True)
     action(header, "清空", app.clear, 44, "right", kind="link")
     viewport = tk.Canvas(panel, bg=PANEL, highlightthickness=0, bd=0, height=1)
     viewport.pack(fill="both", expand=True)
-    body = tk.Frame(viewport, bg=PANEL, width=214)
-    item = viewport.create_window(0, 0, window=body, width=214, anchor="nw")
+    body = tk.Frame(viewport, bg=PANEL, width=266)
+    item = viewport.create_window(0, 0, window=body, width=266, anchor="nw")
 
     def fit(event):
         viewport.configure(scrollregion=viewport.bbox(item))
@@ -663,11 +768,13 @@ def sidebar(app, parent):
         side="top",
         justify="left",
         anchor="nw",
-        wraplength=210,
+        wraplength=259,
     )
     app.tracklist.pack_configure(fill="x", pady=(1, 4))
     app.tracking_info = text(body, "", DIM, 13, side="top", justify="left", anchor="nw")
-    app.tracking_info.pack_configure(fill="x")
+    app.tracking_info.pack_configure(fill="x", pady=(3, 0))
+    app.target_view = viewport
+    app.target_header = header
     for v in (viewport, body, app.tracklist, app.tracking_info):
         v.bind("<MouseWheel>", wheel)
 
@@ -691,11 +798,22 @@ def inspector(app, parent, profiles, limits):
         size=14,
     )
     app.start.pack_configure(expand=True, fill="x")
-    app.crop = tk.Label(panel, text="", font=face(12), fg=GREEN, bg=PANEL, bd=0)
-    body = tk.Frame(panel, bg=PANEL)
-    body.pack(fill="both", expand=True)
+    nav = row(panel, 47)
+    tracking = tk.Frame(panel, bg=PANEL)
+    params = tk.Frame(panel, bg=PANEL)
+
+    def page(i):
+        for j, tab in enumerate(tabs):
+            tab.set(active=j == i)
+        (tracking, params)[1 - i].pack_forget()
+        (tracking, params)[i].pack(fill="both", expand=True)
+
+    tabs = segments(nav, ["主体跟踪", "防抖参数"], page, 0, 272, None)
+    app.inspector_page = page
+    body = params
+    app.crop = tk.Label(params, text="", font=face(12), fg=GREEN, bg=PANEL, bd=0)
     head = row(body, 43)
-    text(head, "防抖设置", size=16, bold=True)
+    text(head, "防抖预设", size=16, bold=True)
     app.profile = tk.StringVar(value="自定义")
     menu = tk.Menu(
         head,
@@ -716,8 +834,9 @@ def inspector(app, parent, profiles, limits):
     for name in profiles:
         menu.add_command(label=name, command=lambda name=name: app.use_profile(name))
     app.profile.trace_add("write", lambda *_: picker.set(caption=app.profile.get()))
-    heading = row(body, 30)
-    text(heading, "跟踪方式", DIM, 12)
+    body = tracking
+    heading = row(body, 41)
+    text(heading, "跟踪代理", DIM, 13)
     import batch
 
     quality_menu = tk.Menu(heading, tearoff=False, bg=PANEL, fg=FG)
@@ -744,14 +863,14 @@ def inspector(app, parent, profiles, limits):
     app.quality.trace_add(
         "write", lambda *_: quality_btn.set(caption=batch.QUALITY[app.quality.get()])
     )
-    tools = row(body, 69)
+    tools = row(body, 64)
     app.modes = []
     for i, (caption, glyph, tip) in enumerate(
         [
             ("全局", "target", "全局防抖"),
             ("单点", "point", "单点跟踪"),
             ("多点", "multi", "多点跟踪"),
-            ("AI 框选", "box", "拖框跟踪目标"),
+            ("框选", "box", "拖框跟踪目标"),
             ("商品", "product", "商品锁定"),
         ]
     ):
@@ -768,7 +887,30 @@ def inspector(app, parent, profiles, limits):
         )
         b.pack(side="left", expand=True, fill="x")
         app.modes.append(b)
-    divider = rule(body, 9)
+    subjects = row(body, 48)
+    action(
+        subjects,
+        "识别 / 自定义主体",
+        app.subjects,
+        164,
+        icon="target",
+        kind="accent",
+        height=32,
+        radius=16,
+    )
+    action(
+        subjects,
+        "定位跟丢",
+        app.weak_frame,
+        88,
+        kind="quiet",
+        height=32,
+        radius=16,
+        tip="跳到下一段低置信度轨迹",
+    )
+    target_status(app, tracking)
+    body = params
+    divider = rule(body, 6)
     app.v = {}
     app.labels = {}
     app.parameters = []
@@ -778,9 +920,9 @@ def inspector(app, parent, profiles, limits):
         ("keep", "运镜保留", 65),
         ("zoom", "最大放大", 115),
     ]:
-        line = row(body, 40)
+        line = row(body, 34)
         app.parameters.append(line)
-        title = text(line, name, size=13)
+        title = text(line, name, size=13, width=9, anchor="w")
         value = text(line, str(val) + "%", BLUE, 13, side="right", width=5, anchor="e")
         app.labels[k] = value
         var = app.v[k] = tk.IntVar(value=val)
@@ -809,32 +951,32 @@ def inspector(app, parent, profiles, limits):
         app.toggles.append(switch)
 
     def layout(event):
-        h = event.height
-        low = h < 380
-        roomy = h >= 516
-        head.configure(height=43 if roomy else 36)
-        if roomy:
-            heading.pack(before=tools, fill="x")
-        else:
-            heading.pack_forget()
-        tools.configure(height=69 if roomy else 55)
+        height = event.height
+        compact = height < 408
+        app.target_header.configure(height=27 if compact else 37)
+        app.tracking_info.configure(font=face(12 if compact else 13))
+        app.target_view.configure(yscrollincrement=14)
+        if compact:
+            app.tracking_info.pack_forget()
+        elif not app.tracking_info.winfo_manager():
+            app.tracking_info.pack(fill="x", side="top", pady=(4, 0))
+        roomy = height > 505
+        head.configure(height=35 if compact else 49)
+        heading.configure(height=34 if compact else 42)
+        subjects.configure(height=38 if compact else 52)
+        tools.configure(height=55 if compact else 73)
+        nav.configure(height=39 if compact else 49)
         for line in app.parameters:
-            line.configure(height=40 if roomy else 30 if not low else 24)
+            line.configure(height=26 if compact else 42 if roomy else 33)
         for t in app.toggles[::2]:
-            t.master.configure(height=37 if roomy else 30 if not low else 26)
-        for bar in [divider, separator]:
-            bar.pack_configure(pady=9 if roomy else 4 if not low else 2)
-        bottom.configure(height=50 if roomy else 41)
-        app.start.configure(height=39 if roomy else 34)
-        if low:
-            app.crop.pack_forget()
-            app.crop.place(in_=bottom, relx=0, rely=0.5, anchor="w")
-            app.start.pack_configure(padx=(106, 0))
-        else:
-            app.crop.place_forget()
-            app.crop.pack(side="bottom", before=body, pady=1)
-            app.start.pack_configure(padx=0)
+            t.master.configure(height=27 if compact else 41 if roomy else 32)
+        for bar in (divider, separator):
+            bar.pack_configure(pady=3 if compact else 7)
+        bottom.configure(height=45 if compact else 52)
+        app.start.configure(height=35 if compact else 40)
 
+    app.crop.pack(side="top", pady=4)
+    page(0)
     panel.bind("<Configure>", layout)
 
 
@@ -894,59 +1036,124 @@ def monitor(app, parent):
     )
     app.can = tk.Canvas(mid, bg=INK, highlightthickness=0, bd=0, width=1, height=1)
     app.can.pack(fill="both", expand=True)
-    app.welcome = Action(
-        app.can,
-        "导入视频",
-        app.load,
-        138,
-        icon="plus",
-        kind="primary",
-        height=39,
-        radius=20,
-        size=15,
-    )
-
-    def resize(ev):
-        app.shelf.config(height=max(76, min(218, ev.height - 255)))
-
-    parent.bind("<Configure>", resize)
 
 
 def empty_stage(app, w, h):
     c = app.can
     x, y = w / 2, h / 2
+    if w > 24 and h > 24:
+        # Render a low-resolution ambient field once per resize. Refract it through
+        # the rounded edge of the import panel. Video frames never use this path.
+        key = w, h, light
+        if getattr(c, "field_key", None) != key:
+            yy, xx = np.mgrid[-1:1:180j, -1:1:300j]
+            ax, ay = xx * w / 2, yy * h / 2
+            dx = np.abs(ax) - min(w * 0.42, 188) + 28
+            dy = np.abs(ay) - min(h * 0.45, 119) + 28
+            sd = (
+                np.hypot(np.maximum(dx, 0), np.maximum(dy, 0))
+                + np.minimum(np.maximum(dx, dy), 0)
+                - 28
+            )
+            bend = 1 - 0.12 * np.exp(-np.abs(sd) * 0.10)
+            u, v = xx * bend, yy * bend
+            tint = np.exp(-((u + 0.63) ** 2 + (v + 0.55) ** 2) * 2)
+            glow = np.exp(-((u - 0.66) ** 2 + (v - 0.62) ** 2) * 2.2)
+            a = (
+                np.array(rgb(INK))
+                + tint[:, :, None] * ([0, -8, -49] if light else [74, 42, 4])
+                + glow[:, :, None] * ([0, -34, -19] if light else [68, 15, 28])
+            )
+            a += (
+                (sd < 0) * (12 if light else 11)
+                + np.exp(-np.abs(sd) * 0.7) * 64 * (1 - yy * 0.6)
+            )[:, :, None]
+            a = cv.resize(
+                a.clip(0, 255).astype("uint8"), (w, h), interpolation=cv.INTER_LINEAR
+            )
+            c.field = tk.PhotoImage(
+                master=c, data=cv.imencode(".ppm", a)[1].tobytes(), format="PPM"
+            )
+            c.field_key = key
+        c.create_image(x, y, image=c.field)
     if h >= 180:
-        c.create_image(x, y - 65, image=symbol(c, "target", BLUE, INK, 55))
+        for a in (-1, 1):
+            for b in (-1, 1):
+                px, py = x + a * 21, y - 65 + b * 21
+                c.create_line(
+                    px - a * 12,
+                    py,
+                    px,
+                    py,
+                    px,
+                    py - b * 12,
+                    width=3,
+                    fill=BLUE,
+                    capstyle="round",
+                )
+        c.create_oval(x - 8, y - 73, x + 8, y - 57, width=3, outline=BLUE)
     c.create_text(x, y - 10, text="导入一段视频", font=face(21, True), fill=FG)
     c.create_text(
         x, y + 21, text="选择本地视频，或打开已保存的项目", font=face(13), fill=DIM
     )
-    c.create_window(x, y + 68, window=app.welcome)
+    c.delete("import_action")
+    rounded(c, x - 72, y + 47, 144, 42, 21, ACC, tags="import_action")
+    c.create_image(
+        x - 39,
+        y + 68,
+        image=symbol(c, "plus", "#ffffff", ACC, 18),
+        tags="import_action",
+    )
+    c.create_text(
+        x + 11,
+        y + 68,
+        text="导入视频",
+        font=face(15, True),
+        fill="#ffffff",
+        tags="import_action",
+    )
+    c.tag_bind("import_action", "<Button-1>", lambda e: app.load())
+    c.tag_bind("import_action", "<Enter>", lambda e: c.configure(cursor="hand2"))
+    c.tag_bind("import_action", "<Leave>", lambda e: c.configure(cursor=""))
 
 
 def timeline_tools(app, r):
     top = row(r, 48, PANEL, side="bottom", pady=(8, 0))
     top.configure(padx=12)
+    music_menu = tk.Menu(top, tearoff=0, bg=PANEL, fg=FG, activebackground=ACC)
+    for label, command in [
+        ("选择音乐文件", app.music),
+        ("内置节拍  ·  120 BPM", lambda: app.set_music(rhythm.DEMO)),
+        ("使用原声", lambda: app.set_music("")),
+    ]:
+        music_menu.add_command(label=label, command=command)
+
+    def choose_music():
+        music_menu.tk_popup(
+            music.winfo_rootx(), music.winfo_rooty() + music.winfo_height()
+        )
+
     for title, width, cmd, icon in [
         ("入点  [", 65, lambda: app.trim(True), None),
         ("出点  ]", 65, lambda: app.trim(False), None),
         ("全片", 54, lambda: app.trim(None), None),
         ("常速", 70, app.reset_speed, "repeat"),
-        ("配乐", 72, app.music, "music"),
-        ("120 BPM", 78, lambda: app.set_music(rhythm.DEMO), None),
-        ("原声", 52, lambda: app.set_music(""), None),
+        ("配乐", 84, choose_music, "music"),
         ("一键卡点", 96, app.align, "beats"),
     ]:
         if title in ("配乐", "常速"):
             tk.Frame(top, width=1, height=19, bg=LINE).pack(side="left", padx=5)
-        action(
+        control = action(
             top,
             title,
             cmd,
             width,
             icon=icon,
+            gap=6,
             kind="accent" if title == "一键卡点" else "plain",
         )
+        if title == "配乐":
+            music = control
     names = ["采样", "光流", "RIFE"]
     buttons = segments(
         top, names, lambda i: app.change_method(names[i]), 1, 181, "right"

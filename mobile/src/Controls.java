@@ -116,11 +116,25 @@ final class Disc extends Glyph {
     }
     @Override public void draw(Canvas c){
         Rect b=getBounds();float cx=b.exactCenterX(),cy=b.exactCenterY(),r=b.width()/2f;
-        disk.setColor(active?0xff112d48:0xff212124);c.drawCircle(cx,cy,r,disk);
+        disk.setColor(active?(Studio.BG==0xffe5effb?0xffc5e1ff:0xff112d48):Studio.PANEL);c.drawCircle(cx,cy,r,disk);
         if(active){
             disk.setStyle(Paint.Style.STROKE);disk.setStrokeWidth(r*.075f);disk.setColor(Studio.BLUE);
             c.drawCircle(cx,cy,r-1,disk);disk.setStyle(Paint.Style.FILL);
         }
         c.save();c.scale(.57f,.57f,cx,cy);super.draw(c);c.restore();
+    }
+}
+
+// Center the combined icon, gap and text instead of pinning the drawable to a fixed inset.
+final class StudioButton extends Button {
+    StudioButton(Context c){super(c);setGravity(Gravity.CENTER);setIncludeFontPadding(false);}
+    @Override protected void onLayout(boolean changed,int l,int t,int r,int b){
+        super.onLayout(changed,l,t,r,b);
+        Drawable icon=getCompoundDrawables()[0];
+        if(icon==null)return;
+        int gap=length()>0?getCompoundDrawablePadding():0;
+        int content=icon.getBounds().width()+gap+(int)Math.ceil(getPaint().measureText(getText().toString()));
+        int pad=Math.max(0,(r-l-content)/2);
+        if(getPaddingLeft()!=pad||getPaddingRight()!=pad)setPadding(pad,0,pad,0);
     }
 }

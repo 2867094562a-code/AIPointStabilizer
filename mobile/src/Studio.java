@@ -17,7 +17,7 @@ import java.util.*;
 import java.util.concurrent.*;
 
 public final class Studio extends Activity {
-    static final int BG=0xff000000,PANEL=0xff1c1c1e,FG=0xfffafafa,DIM=0xffaeaeb2,ACC=0xff007aff,BLUE=0xff50abff,MINT=0xff65d9b6;
+    static int BG=0xff000000,PANEL=0xff1c1c1e,FG=0xfffafafa,DIM=0xffaeaeb2,ACC=0xff007aff,BLUE=0xff50abff,MINT=0xff65d9b6;
     LinearLayout tools,welcome;
     Film film;
     Preview screen;
@@ -57,9 +57,135 @@ public final class Studio extends Activity {
     double[][] data;
     final ExecutorService worker=Executors.newSingleThreadExecutor();
     int dp(float d){return Math.round(d*getResources().getDisplayMetrics().density);}
+    boolean day;
+    String subject="手动框选",pending="手动框选";
+    void theme(boolean light){
+        day=light;
+        BG=light?0xffe5effb:0xff081120;PANEL=light?0xfff6faff:0xff17263b;
+        FG=light?0xff142742:0xfff6faff;DIM=light?0xff506580:0xffafc4da;
+        BLUE=light?0xff005dbd:0xff79caff;MINT=light?0xff00745c:0xff61dfc0;
+        ACC=light?0xff0866d6:0xff0872ea;
+        getWindow().setStatusBarColor(BG);getWindow().setNavigationBarColor(BG);
+        getWindow().getDecorView().setSystemUiVisibility(light?View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR|View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR:0);
+    }
+    void switchTheme(){
+        if(busy||overlay.drawing)return;
+        pause();
+        Preview.Clip clip=screen.clip;
+        boolean on=neural.isChecked();
+        int tab=selectedPage,id=mode,level=amount;
+        theme(!day);
+        getPreferences(0).edit().putBoolean("day",day).apply();
+        expanded=false;
+        buildEditor();
+        if(ready&&clip!=null){
+            screen.reset(clip);welcome.setVisibility(View.GONE);tools.setVisibility(View.VISIBLE);
+            page(tab);amount=level;neural.setChecked(on);select(id);rebuild();apply();
+        }
+    }
+    void locate(){
+        if(product.centers==null){note("请先框选并跟踪主体");return;}
+        pause();
+        double next=-1,first=-1;boolean low=false;
+        for(int i=0;i<motion.stamps.length;i++){
+            double s=motion.stamps[i]*ms*.001;
+            if(s<timeline.start||s>=timeline.end)continue;
+            boolean weak=product.centers[i][4]<.35;
+            if(weak&&!low){
+                if(first<0)first=s;
+                if(s>position+.005){next=s;break;}
+            }
+            low=weak;
+        }
+        if(first<0){note("当前片段未检测到低置信度帧");return;}
+        jump(next>=0?next:first);note("此处跟踪较弱，可在清晰帧重新框选");
+    }
+    void trackBox(double[] box,String label,int at){
+        overlay.dragging=false;overlay.drawing=false;overlay.invalidate();
+        setBusy(true);note("正在跟踪 "+label+"…");
+        worker.execute(()->{
+            try{
+                product.track(box,false,at);
+                runOnUiThread(()->{
+                    if(isDestroyed())return;
+                    subject=label;raw=false;comparison();amount=95;setBusy(false);select(4);
+                });
+            }catch(Exception ex){runOnUiThread(()->{raw=false;comparison();select(mode);fail("跟踪失败，已保留原选择");});}
+        });
+    }
+    void subjectMenu(){
+        if(!ready||busy||product==null||overlay.drawing)return;
+        pause();
+        if(!reference())return;
+        final int at=anchorIndex;
+        final double seconds=motion.stamps[at]*ms*.001;
+        Preview.Clip clip=screen.clip;
+        int k=Arrays.binarySearch(clip.pts,Math.round(seconds*1000000));
+        if(k<0)k=Math.min(clip.pts.length-1,-k-1);
+        final Bitmap frame=Bitmap.createBitmap(clip.w,clip.h,Bitmap.Config.ARGB_8888);
+        java.nio.ByteBuffer buf=clip.pixels.duplicate();buf.position(clip.bytes*k);frame.copyPixelsFromBuffer(buf);
+        setBusy(true);
+        worker.execute(()->{
+            try{
+                ArrayList<Subjects.Pick> picks=Subjects.find(product,at);
+                try{
+                    int w=frame.getWidth()&~1,h=frame.getHeight();
+                    Bitmap rgb=Bitmap.createScaledBitmap(frame,w,h,true).copy(Bitmap.Config.RGB_565,false);
+                    FaceDetector.Face[] faces=new FaceDetector.Face[3];
+                    int count=new FaceDetector(w,h,3).findFaces(rgb,faces);
+                    for(int j=0;j<count;j++){
+                        PointF p=new PointF();faces[j].getMidPoint(p);
+                        double d=faces[j].eyesDistance();
+                        if(faces[j].confidence()<.55)continue;
+                        Subjects.propose(picks,"人脸",Math.max(0,(int)(p.x-1.18*d)),Math.max(0,(int)(p.y-1.1*d)),
+                            Math.min(w,(int)(p.x+1.18*d)),Math.min(h,(int)(p.y+1.7*d)),w,h,2);
+                    }
+                    rgb.recycle();
+                }catch(RuntimeException|LinkageError ignored){}
+                runOnUiThread(()->{
+                    if(isDestroyed())return;
+                    setBusy(false);
+                    Sheet sheet=new Sheet("选择跟踪主体");
+                    sheet.detail(picks.isEmpty()?"未发现清晰候选，请自定义框选":"点击缩略图跟踪，或自定义名称后手动框选");
+                    for(Subjects.Pick pick:picks){
+                        double[] a=pick.box;int w=frame.getWidth(),h=frame.getHeight();
+                        int x=(int)(w*a[0]),y=(int)(h*a[1]);
+                        Bitmap crop=Bitmap.createBitmap(frame,x,y,Math.max(1,(int)(w*a[2])),Math.max(1,(int)(h*a[3])));
+                        LinearLayout line=row(sheet.body,60);
+                        ImageView photo=new ImageView(this);photo.setImageBitmap(crop);photo.setScaleType(ImageView.ScaleType.FIT_CENTER);
+                        line.addView(photo,dp(80),dp(53));
+                        View.OnClickListener tap=v->{sheet.dialog.dismiss();jump(seconds);trackBox(a,pick.title,at);};
+                        photo.setOnClickListener(tap);
+                        button(line,pick.title,0,v->tap.onClick(v)).setTextColor(BLUE);
+                    }
+                    EditText field=new EditText(this);field.setHint("自定义主体名称");field.setTextColor(FG);field.setHintTextColor(DIM);
+                    field.setSingleLine(true);field.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(18)});
+                    field.setBackground(card(day?0xffdeebfa:0xff253754));field.setPadding(dp(12),0,dp(12),0);
+                    sheet.body.addView(field,-1,dp(46));
+                    sheet.action("自定义框选",true,()->{
+                        editBox();
+                        String name=field.getText().toString().trim();
+                        if(!name.isEmpty()){pending=name;note("拖框选择「"+pending+"」");}
+                    });
+                    if(product.centers!=null){
+                        sheet.action("定位下一段跟丢画面",false,this::locate);
+                        sheet.action("解除主体锁定",false,()->{product.centers=null;raw=false;comparison();select(mode);});
+                    }
+                    sheet.show();
+                });
+            }catch(Exception ex){fail("未能识别主体，请手动框选");}
+        });
+    }
     GradientDrawable card(int c){return round(c,10);}
     GradientDrawable round(int c,int radius){
-        GradientDrawable g=new GradientDrawable();g.setCornerRadius(dp(radius));g.setColor(c);return g;
+        GradientDrawable g=new GradientDrawable();g.setCornerRadius(dp(radius));g.setColor(c);
+        if(c==PANEL||c==ACC){
+            int top=c==ACC?0xff328fff:day?0xfaffffff:0xec2c435f;
+            int low=c==ACC?0xff005dcc:day?0xe1dcedfa:0xd8132239;
+            g.setOrientation(GradientDrawable.Orientation.TL_BR);g.setColors(new int[]{top,c,low});
+            g.setStroke(Math.max(1,dp(.7f)),day?0xecffffff:0x55c9ecff);
+        }
+        return g;
     }
     LinearLayout row(LinearLayout holder,int height){
         LinearLayout line=new LinearLayout(this);
@@ -73,8 +199,8 @@ public final class Studio extends Activity {
         parent.addView(t,new LinearLayout.LayoutParams(fill?0:-2,-1,fill?1:0));return t;
     }
     Button button(LinearLayout line,String name,int color,View.OnClickListener fn){
-        Button b=new Button(this);b.setBackground(card(color));b.setAllCaps(false);b.setText(name);
-        b.setTextSize(13);b.setStateListAnimator(null);b.setSingleLine(true);b.setLetterSpacing(0);b.setTypeface(Typeface.create("sans-serif-medium",0));b.setTextColor(FG);b.setPadding(dp(7),0,dp(7),0);b.setMinWidth(0);b.setMinimumWidth(0);
+        Button b=new StudioButton(this);b.setBackground(card(color));b.setAllCaps(false);b.setText(name);
+        b.setTextSize(13);b.setStateListAnimator(null);b.setSingleLine(true);b.setLetterSpacing(0);b.setTypeface(Typeface.create("sans-serif-medium",0));b.setTextColor(color==ACC?Color.WHITE:FG);b.setPadding(dp(7),0,dp(7),0);b.setMinWidth(0);b.setMinimumWidth(0);
         LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(0,-1,1);lp.setMargins(dp(3),dp(3),dp(3),dp(3));
         b.setForeground(new android.graphics.drawable.RippleDrawable(
             ColorStateList.valueOf(0x35ffffff),null,card(Color.WHITE)));
@@ -95,7 +221,7 @@ public final class Studio extends Activity {
         selectedPage=id;
         if(id!=0&&overlay!=null&&overlay.drawing)editBox();
         for(int i=0;i<3;i++){
-            tabs[i].setBackground(card(i==id?0xff48484a:0));
+            tabs[i].setBackground(card(i==id?(day?0xffc9e1fc:0xff345072):0));
             tabs[i].setTextColor(i==id?FG:DIM);
             panels[i].setVisibility(i==id?View.VISIBLE:View.GONE);
         }
@@ -118,7 +244,7 @@ public final class Studio extends Activity {
         note(Double.isNaN(beat)?"未检测到强拍，尝试更换音乐":String.format(Locale.US,"已卡点    ·    配乐 %.3f s  →  成片 %.3f s",beat,timeline.output(timeline.hero)));
     }
     void jump(double seconds){
-        if(ready){position=Math.max(0,Math.min(ms*.001,seconds));apply();}
+        if(ready&&!overlay.drawing){position=Math.max(0,Math.min(ms*.001,seconds));apply();}
     }
     void editCut(int which){
         if(!ready||busy||timeline==null)return;
@@ -144,6 +270,14 @@ public final class Studio extends Activity {
             overlay.drawing=false;raw=false;comparison();
             select(mode);return;
         }
+        if(!reference())return;
+        pending="手动框选";overlay.dragging=false;
+        jump(motion.stamps[anchorIndex]*ms*.001);
+        raw=true;comparison();overlay.drawing=true;overlay.invalidate();
+        roi.setText("取消框选");screen.refresh();apply();
+        note("拖框选主体，尽量少带入背景");
+    }
+    boolean reference(){
         double[] stamps=motion.stamps;
         double u=(position<timeline.start||position>=timeline.end?timeline.start:position)*1000/ms;
         anchorIndex=-1;
@@ -152,12 +286,8 @@ public final class Studio extends Activity {
             if(time+1e-7<timeline.start||time>=timeline.end)continue;
             if(anchorIndex<0||Math.abs(stamps[i]-u)<Math.abs(stamps[anchorIndex]-u))anchorIndex=i;
         }
-        if(anchorIndex<0){note("片段过短，找不到参考帧");return;}
-        jump(stamps[anchorIndex]*ms*.001);
-        raw=true;comparison();overlay.drawing=true;
-        overlay.x=overlay.y=overlay.ax=overlay.ay=0;
-        roi.setText("取消框选");screen.refresh();apply();
-        note("当前帧拖框选商品，玻璃瓶请框住瓶盖");
+        if(anchorIndex<0){note("片段过短，找不到参考帧");return false;}
+        return true;
     }
     void play(){
         if(!ready||busy||overlay.drawing||timeline==null)return;
@@ -246,13 +376,13 @@ public final class Studio extends Activity {
             dialog.setCanceledOnTouchOutside(true);
         }
         void detail(String text){
-            TextView t=new TextView(Studio.this);t.setText(text);t.setTextColor(0xffccccd2);
+            TextView t=new TextView(Studio.this);t.setText(text);t.setTextColor(DIM);
             t.setTextSize(14);t.setLineSpacing(dp(3),1);t.setPadding(dp(6),dp(6),dp(6),dp(14));
             body.addView(t,-1,-2);
         }
         void action(String name,boolean primary,Runnable fn){
-            Button b=button(row(body,53),name,primary?ACC:0xff303033,v->{dialog.dismiss();fn.run();});
-            b.setTextSize(16);b.setTextColor(primary?FG:BLUE);
+            Button b=button(row(body,53),name,primary?ACC:(day?0xffdeebfa:0xff253754),v->{dialog.dismiss();fn.run();});
+            b.setTextSize(16);b.setTextColor(primary?Color.WHITE:BLUE);
         }
         void show(){
             ScrollView scroll=new ScrollView(Studio.this);scroll.addView(body);
@@ -291,7 +421,7 @@ public final class Studio extends Activity {
                 setBusy(true);note("正在锁定商品…");
                 worker.execute(()->{
                     try{
-                        product.track(a.box,lid);
+                        product.track(a.box,lid);subject="AI 商品";
                         runOnUiThread(()->{setBusy(false);select(a.mode);page(1);rebuild();sync();jump(timeline.start);});
                     }catch(Exception ex){fail("锁定失败，请重新框选");}
                 });
@@ -324,7 +454,7 @@ public final class Studio extends Activity {
 
     void icon(Button b,int glyph,int tint,int size){
         b.setCompoundDrawables(new Glyph(glyph,tint,dp(size)),null,null,null);
-        b.setCompoundDrawablePadding(dp(4));
+        b.setCompoundDrawablePadding(b.length()==0?0:dp(5));
     }
     void fixed(View view,int width,int height){
         LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(dp(width),dp(height));
@@ -334,18 +464,20 @@ public final class Studio extends Activity {
         transport.setCompoundDrawables(null,null,null,null);
         transport.setBackground(null);
         transport.setContentDescription(playing?"暂停":"播放");
-        transport.setPadding(dp(9),0,0,0);
+
         icon(transport,playing?Glyph.PAUSE:Glyph.PLAY,FG,23);
     }
     void buildEditor(){
         root=new LinearLayout(this);root.setOrientation(LinearLayout.VERTICAL);
-        root.setPadding(dp(14),dp(2),dp(14),dp(7));root.setBackgroundColor(BG);setContentView(root);
-        LinearLayout top=row(root,51);
+        root.setPadding(dp(14),dp(2),dp(14),dp(7));root.setBackground(new GradientDrawable(GradientDrawable.Orientation.TL_BR,day?
+            new int[]{0xffcae7ff,BG,0xffe8e1ff}:new int[]{0xff123456,BG,0xff172043}));setContentView(root);
+        LinearLayout top=row(root,60);
         add=button(top,"导入",0,v->pick());add.setTextColor(BLUE);add.setTextSize(16);
-        fixed(add,76,42);icon(add,Glyph.PLUS,BLUE,19);
+        fixed(add,84,48);icon(add,Glyph.PLUS,BLUE,19);
         TextView title=label(top,"AI Point",17,FG,true);title.setGravity(Gravity.CENTER);title.setTypeface(Typeface.DEFAULT_BOLD);
-        save=button(top,"导出",ACC,v->export());fixed(save,76,33);save.setBackground(round(ACC,18));
-        save.setTextSize(14);icon(save,Glyph.UP,FG,16);
+        title.setText("AI Point  ▾");title.setContentDescription("主题与跟踪设置");
+        save=button(top,"导出",ACC,v->export());fixed(save,84,42);save.setBackground(round(ACC,21));
+        save.setTextSize(14);icon(save,Glyph.UP,Color.WHITE,16);
         stage=new FrameLayout(this);root.addView(stage,new LinearLayout.LayoutParams(-1,0,1));
         screen=new Preview(this);screen.setBackground(round(0xff060607,12));screen.setClipToOutline(true);
         stage.addView(screen,new FrameLayout.LayoutParams(-1,-1,Gravity.CENTER));
@@ -364,7 +496,7 @@ public final class Studio extends Activity {
         LinearLayout action=row(welcome,80);action.setGravity(Gravity.CENTER);
         Button pick=button(action,"选择视频",ACC,v->pick());fixed(pick,138,42);pick.setBackground(round(ACC,22));pick.setTextSize(16);
         LinearLayout proxyRow=row(welcome,41);
-        Button proxy=button(proxyRow,"跟踪代理  ·  标准 256 ▾",0,null);proxy.setTextColor(BLUE);
+        Button proxy=button(proxyRow,"跟踪代理  ·  "+proxyEdge+" ▾",0,null);proxy.setTextColor(BLUE);
         proxy.setOnClickListener(v->{
             Sheet sheet=new Sheet("跟踪代理");
             sheet.detail("对下一次导入生效，导出仍使用原片。手机端使用较小的代理尺寸，电脑高精度跟踪请用局域网网页。");
@@ -373,13 +505,24 @@ public final class Studio extends Activity {
             for(int i=0;i<3;i++){final int k=i;
                 sheet.action(names[k],proxyEdge==sizes[k],()->{
                     proxyEdge=sizes[k];proxy.setText("跟踪代理  ·  "+names[k]+" ▾");
-                    title.setText("代理 "+proxyEdge+" ▾");
+                    getPreferences(0).edit().putInt("proxy",proxyEdge).apply();
                 });
             }
             sheet.show();
         });
-        title.setOnClickListener(v->{if(!busy)proxy.performClick();});
-        title.setText("代理 256 ▾");
+        title.setOnClickListener(v->{
+            if(busy||overlay.drawing)return;
+            pause();
+            Sheet options=new Sheet("界面与跟踪");
+            options.action(day?"切换至月夜 · 深色":"切换至晨雾 · 浅色",true,this::switchTheme);
+            options.action("跟踪代理   "+proxyEdge,false,()->proxy.performClick());
+            if(ready)options.action("模型服务",false,this::settings);
+            if(product!=null&&product.centers!=null){
+                options.action("定位下一段跟丢画面",false,this::locate);
+                options.action("解除主体锁定",false,()->{product.centers=null;raw=false;comparison();select(mode);});
+            }
+            options.show();
+        });
         welcome.setOnClickListener(v->pick());
         tools=new LinearLayout(this);tools.setOrientation(LinearLayout.VERTICAL);
         root.addView(tools,new LinearLayout.LayoutParams(-1,-2));
@@ -390,7 +533,7 @@ public final class Studio extends Activity {
             if(overlay.drawing||busy)return;
             raw=!raw;comparison();screen.refresh();apply();
         });fixed(compare,68,38);comparison();
-        ai=button(line,"AI 剪辑",PANEL,v->aiMenu());fixed(ai,84,32);ai.setTextColor(BLUE);ai.setBackground(round(0xff142739,17));
+        ai=button(line,"AI 剪辑",PANEL,v->aiMenu());fixed(ai,84,32);ai.setTextColor(BLUE);ai.setBackground(round(PANEL,17));
         icon(ai,Glyph.STAR,BLUE,16);
         film=new Film(this);tools.addView(film,-1,dp(45));
         screen.setOnClickListener(v->expand());
@@ -403,7 +546,7 @@ public final class Studio extends Activity {
             tabs[i]=button(strip,new String[]{"防抖","变速","音乐"}[i],0,v->page(id));
             tabs[i].setTextSize(14);
             panels[i]=new LinearLayout(this);panels[i].setOrientation(LinearLayout.VERTICAL);
-            editor.addView(panels[i],new LinearLayout.LayoutParams(-1,dp(158)));
+            editor.addView(panels[i],new LinearLayout.LayoutParams(-1,dp(170)));
         }
         LinearLayout modes=row(panels[0],79);
         String[] names={"手持","步行","跟拍","定机位","居中","推拉"};
@@ -417,11 +560,14 @@ public final class Studio extends Activity {
         label(control,"强度",13,FG,false);
         strength=bar(control,100,85,n->{if(!busy){amount=n;select(mode);}});
         level=label(control,"85%",13,BLUE,false);fixed(level,52,34);level.setGravity(Gravity.CENTER);
-        LinearLayout intro=row(panels[0],45);
-        roi=button(intro,"框选商品",PANEL,v->editBox());
-        button(intro,"解除锁定",PANEL,v->{
-            if(product!=null&&!busy){overlay.drawing=false;product.centers=null;raw=false;comparison();select(mode);}
-        });
+        LinearLayout intro=row(panels[0],56);
+        roi=button(intro,"手动框选",PANEL,v->editBox());
+        Button find=button(intro,"主体识别",ACC,v->subjectMenu());
+        find.setBackground(round(ACC,23));roi.setBackground(round(PANEL,23));
+        for(Button item:new Button[]{roi,find}){
+            item.setTextSize(15);
+            ((LinearLayout.LayoutParams)item.getLayoutParams()).setMargins(dp(6),dp(5),dp(6),dp(5));
+        }
         cutText=label(row(panels[1],26),"上下拖动曲线节点设置倍率",12,DIM,true);
         curve=new Lanes(this,true);panels[1].addView(curve,-1,dp(88));
         LinearLayout cuts=row(panels[1],44);
@@ -462,7 +608,8 @@ public final class Studio extends Activity {
     }
     @Override public void onCreate(Bundle state){
         super.onCreate(state);
-        getWindow().setStatusBarColor(BG);getWindow().setNavigationBarColor(BG);
+        proxyEdge=getPreferences(0).getInt("proxy",256);
+        theme(getPreferences(0).getBoolean("day",false));
         buildEditor();
         worker.execute(()->{Music m=Music.groove();runOnUiThread(()->groove=m);});
     }
@@ -474,7 +621,7 @@ public final class Studio extends Activity {
     }
     void setBusy(boolean state){
         busy=state;add.setEnabled(!busy);strength.setEnabled(!busy);
-        neural.setEnabled(!busy);save.setEnabled(exporting||(!busy&&data!=null));save.setText(exporting?"取消":"导出");save.setBackground(round(exporting?0xffdc3a35:ACC,18));ai.setEnabled(!busy&&data!=null);
+        neural.setEnabled(!busy);save.setEnabled(exporting||(!busy&&data!=null));save.setText(exporting?"取消":"导出");save.setBackground(round(exporting?0xffdc3a35:ACC,21));ai.setEnabled(!busy&&data!=null);
         save.setAlpha(save.isEnabled()?1:.48f);ai.setAlpha(ai.isEnabled()?1:.6f);
         if(busy)getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         else getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
@@ -490,11 +637,11 @@ public final class Studio extends Activity {
         level.setText(amount+"%");strength.setProgress(amount);
         if(motion!=null){
             data=product.lock(motion.solve(mode,amount),amount);
-            roi.setText(product.centers==null?"框选商品":"重新框选");
+            roi.setText(product.centers==null?"手动框选":"重新框选");
             roi.setTextColor(product.centers==null?FG:MINT);
             screen.refresh();overlay.invalidate();
             double zoom=1;for(double[] a:data)zoom=Math.max(zoom,a[3]);
-            status.setText((product.centers==null?Motion.MODES[id]:product.quality<.6?"跟踪较弱，建议重框":"商品已锁定")+"  ·  放大 "+Math.round(zoom*100)+"%");
+            status.setText((product.centers==null?Motion.MODES[id]:product.quality<.6?"跟踪较弱，建议重框":subject+" · 已锁定")+"  ·  放大 "+Math.round(zoom*100)+"%");
             apply();
         }
     }
@@ -579,7 +726,7 @@ public final class Studio extends Activity {
     }
     EditText input(LinearLayout panel,String title){
         EditText t=new EditText(this);t.setHint(title);t.setTextSize(14);t.setSingleLine(true);
-        t.setSaveEnabled(false);t.setBackground(round(0xff303033,10));t.setPadding(dp(12),0,dp(12),0);
+        t.setSaveEnabled(false);t.setBackground(round((day?0xffdeebfa:0xff253754),10));t.setPadding(dp(12),0,dp(12),0);
         LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,dp(44));lp.bottomMargin=dp(7);
         panel.addView(t,lp);return t;
     }
@@ -617,7 +764,7 @@ public final class Studio extends Activity {
         key.setHint("API Key");
         Sheet sheet=new Sheet("模型服务与 AI 剪辑");sheet.body.addView(panel);
         LinearLayout actions=row(sheet.body,48);
-        button(actions,"保存配置",0xff303033,v->{
+        button(actions,"保存配置",(day?0xffdeebfa:0xff253754),v->{
             String address=base.getText().toString().trim(),name=model.getText().toString().trim(),secret=key.getText().toString().trim();
             try{
                 if(secret.isEmpty()||name.isEmpty()){info.setText("请填写模型和 API Key");return;}
@@ -626,7 +773,7 @@ public final class Studio extends Activity {
                 info.setText("已加密保存，下次自动载入");
             }catch(Exception ex){info.setText("保存失败，请检查 HTTPS 地址与系统密钥库");}
         });
-        button(actions,"忘记配置",0xff303033,v->{
+        button(actions,"忘记配置",(day?0xffdeebfa:0xff253754),v->{
             int i=choice.getSelectedItemPosition();
             store.forget(i);base.setText(Advisor.bases[i]);model.setText(Advisor.models[i]);key.setText("");info.setText("已清除此服务的本机配置");
         });

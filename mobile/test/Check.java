@@ -55,6 +55,21 @@ public final class Check {
         prod.track(new double[]{.25,.25,.5,.5},false,2);
         require(prod.centers[0][0]==68&&prod.centers[2][0]==72&&prod.centers[4][0]==76);
         require(prod.centers[0][1]==126&&prod.centers[4][1]==130);
+        Product packageTrack=new Product(100,150);
+        for(int i=0;i<20;i++){
+            int[] rgb=new int[15000];
+            if(i<9||i>11)for(int y=38;y<99;y++)
+                for(int x=22+i;x<55+i;x++)rgb[y*100+x]=0xffca2691;
+            packageTrack.add(rgb,new java.util.ArrayList<>());
+        }
+        require(!Subjects.find(packageTrack,0).isEmpty());
+        packageTrack.track(new double[]{.21,.2,.44,.51},false,5);
+        require(Math.abs(packageTrack.centers[5][0]-43)<.01);
+        require(packageTrack.centers[10][4]<.35&&packageTrack.centers[19][4]>.35);
+        require(Math.abs(packageTrack.centers[19][0]-57)<2);
+        double[][] savedPath=packageTrack.centers;
+        try{packageTrack.track(new double[]{0,0,.01,.02},false);require(false);}
+        catch(IllegalArgumentException expected){require(packageTrack.centers==savedPath);}
         for(int i=0;i<6;i++){
             double[][] stable=m.solve(i,100);
             require(stable[1][0]<=0&&stable[1][3]>=1&&stable[1][3]<=1.22);

@@ -48,6 +48,7 @@ def remember(a):
         anchor=a.anchor,
         points=deepcopy(a.points),
         box=deepcopy(a.box),
+        subject=getattr(a, "subject", ""),
         profile=a.profile.get(),
         keys=deepcopy(a.keys),
         settings={k: v.get() for k, v in a.v.items()},
@@ -71,6 +72,7 @@ def restore(a, d):
     a.quality.set(d["width"])
     a.points = deepcopy(d["points"])
     a.box = deepcopy(d["box"])
+    a.subject = d.get("subject", "")
     a.invalidate()
     for k, v in d["settings"].items():
         a.v[k].set(v)

@@ -41,7 +41,7 @@ try {
         [IO.File]::WriteAllText($secret,[guid]::NewGuid().ToString('N'))
         Invoke-AndroidBuild "$bin\keytool.exe" @('-genkeypair','-alias','test','-keystore',$ks,'-keyalg','RSA','-keysize','2048','-validity','3650','-dname','CN=AI Point Test','-storepass:file',$secret)
     }
-    $apk = Join-Path $dest 'AI-Point-0.9-test.apk'
+    $apk = Join-Path $dest 'AI-Point-0.10-test.apk'
     $signer = "$bt\lib\apksigner.jar"
     Invoke-AndroidBuild "$bin\java.exe" @('-jar',$signer,'sign','--ks',$ks,'--ks-pass',"file:$secret",'--out',$apk,'aligned.apk')
     Invoke-AndroidBuild "$bin\java.exe" @('-jar',$signer,'verify','--verbose',$apk)

@@ -81,7 +81,7 @@ class App(Studio):
         self.r = r
         self.retiring = []
         self.lan_host = self.lan_window = None
-        r.title("AI Point Stabilizer  ·  Windows 0.9")
+        r.title("AI Point Stabilizer  ·  Windows 0.10")
         r.configure(bg=ui.BG)
         r.minsize(1080, 655)
         r.geometry(
@@ -118,6 +118,7 @@ class App(Studio):
         self.i = 0
         self.points = []
         self.box = None
+        self.subject = ""
         self.keys = {}
         self.drag = None
         self.frames = []
@@ -357,7 +358,7 @@ class App(Studio):
         if self.rows is not None:
             self.update()
         elif product:
-            self.note("在任意帧框选商品主体。透明玻璃瓶请框瓶盖。")
+            self.note("在任意帧框选商品主体。玻璃瓶可框整瓶或清晰瓶盖。")
         else:
             self.note("已应用 " + name + "  ·  点击开始分析")
 
@@ -400,6 +401,7 @@ class App(Studio):
             return
         self.points = []
         self.box = None
+        self.subject = ""
         self.anchor = self.i
         self.drag = None
         self.invalidate()
@@ -415,6 +417,7 @@ class App(Studio):
         if self.points:
             self.points.pop()
         self.box = None
+        self.subject = ""
         self.invalidate()
 
     def invalidate(self):
@@ -434,7 +437,7 @@ class App(Studio):
         self.tracklist.config(
             text=s
             or (
-                ("●   商品锁定" if self.mode == 4 else "●   ViTTrack")
+                ("●   " + (self.subject or "区域锁定"))
                 if self.box
                 else [
                     "自动检测画面特征",
@@ -505,6 +508,136 @@ class App(Studio):
             self.anchor = self.i
             self.invalidate()
 
+    def weak_frame(self):
+        if self.busy:
+            return
+        if self.rows is None:
+            self.note("分析后，可定位到跟踪不稳的片段")
+            return
+        lo, hi = self.span or (0, len(self.rows))
+        bad = self.rows[lo:hi, 4] < 0.35
+        starts = np.flatnonzero(bad & ~np.r_[False, bad[:-1]]) + lo
+        if not len(starts):
+            self.note("当前片段未检测到低置信度帧")
+            return
+        i = int(starts[np.searchsorted(starts, self.i, side="right") % len(starts)])
+        self.goto(i, exact=True)
+        self.show(0)
+        self.note(f"共 {len(starts)} 段跟踪较弱 · 第 {i + 1} 帧 · Shift + 单击修正中心")
+
+    def subjects(self):
+        if not self.path or self.busy:
+            self.note("先导入素材，再识别主体")
+            return
+        self.stop()
+        if not self.ensure_kept():
+            return
+        self.goto(self.i, exact=True)
+        from subjects import candidates
+
+        choices = candidates(self.f)
+        dialog = tk.Toplevel(self.r)
+        dialog.title("选择跟踪主体")
+        dialog.transient(self.r)
+        dialog.configure(bg=ui.PANEL, padx=18, pady=14)
+        dialog.resizable(False, False)
+        dialog.photos = []
+        at = self.i
+        tk.Label(
+            dialog,
+            text=f"主体候选    ·    第 {at + 1} 帧",
+            font=ui.face(16, True),
+            fg=ui.FG,
+            bg=ui.PANEL,
+        ).pack(anchor="w", pady=6)
+        tk.Label(
+            dialog,
+            text="点击预览图选择目标，再开始分析"
+            if choices
+            else "没有可靠候选，请手动框选",
+            font=ui.face(12),
+            fg=ui.DIM,
+            bg=ui.PANEL,
+        ).pack(anchor="w")
+
+        def pick(name, box):
+            if not name.strip():
+                return
+            dialog.destroy()
+            if self.i != at:
+                return
+            if self.mode not in (3, 4):
+                if self.choose(4 if "包装" in name or "瓶盖" in name else 3) is False:
+                    return
+            elif box and not self.replace_target():
+                return
+            self.show(0)
+            self.subject = name.strip()[:18]
+            if box:
+                self.anchor = at
+                self.box = box
+                self.invalidate()
+                self.note(self.subject + " · 可重新拖框微调，或直接分析")
+            else:
+                self.note("在画面中拖框选择「" + self.subject + "」")
+
+        h, w = self.f.shape[:2]
+        for item in choices:
+            x, y, b, d = np.rint(np.array(item["box"]) * [w, h, w, h]).astype(int)
+            patch = self.f[y : y + d, x : x + b]
+            scale = min(92 / patch.shape[1], 58 / patch.shape[0])
+            thumb = cv.resize(
+                patch, None, fx=scale, fy=scale, interpolation=cv.INTER_AREA
+            )
+            photo = tk.PhotoImage(
+                master=dialog,
+                data=cv.imencode(".ppm", thumb)[1].tobytes(),
+                format="PPM",
+            )
+            dialog.photos.append(photo)
+            tk.Button(
+                dialog,
+                image=photo,
+                compound="left",
+                text="     " + item["name"],
+                anchor="w",
+                height=61,
+                command=lambda item=item: pick(**item),
+                relief="flat",
+                bd=0,
+                bg=ui.GRAY,
+                fg=ui.FG,
+                activebackground=ui.TINT,
+                activeforeground=ui.BLUE,
+                cursor="hand2",
+            ).pack(fill="x", pady=3)
+        field = tk.Entry(
+            dialog,
+            relief="flat",
+            bg=ui.GRAY,
+            fg=ui.FG,
+            insertbackground=ui.FG,
+            width=28,
+        )
+        field.pack(fill="x", ipady=7, pady=(12, 5))
+        field.insert(0, self.subject or "我的主体")
+        field.selection_range(0, "end")
+        tk.Button(
+            dialog,
+            text="自定义名称并手动框选",
+            command=lambda: pick(field.get(), None),
+            bg=ui.ACC,
+            fg="white",
+            relief="flat",
+            pady=6,
+        ).pack(fill="x")
+        dialog.update_idletasks()
+        dialog.geometry(
+            f"+{self.r.winfo_rootx() + max(0, (self.r.winfo_width() - dialog.winfo_width()) // 2)}+{self.r.winfo_rooty() + max(0, (self.r.winfo_height() - dialog.winfo_height()) // 2)}"
+        )
+        dialog.grab_set()
+        dialog.bind("<Escape>", lambda _: dialog.destroy())
+
     def replace_target(self):
         replacing = self.rows is not None or (
             self.mode == 2 and self.points and self.anchor != self.i
@@ -527,8 +660,8 @@ class App(Studio):
         self.can.create_rectangle(
             x + w * self.drag[0],
             y + h * self.drag[1],
-            event.x,
-            event.y,
+            x + w * self.xy(event)[0],
+            y + h * self.xy(event)[1],
             outline=GREEN,
             width=2,
             tags="box",
@@ -538,7 +671,7 @@ class App(Studio):
         if isinstance(self.drag, list):
             p = np.array(self.xy(event))
             rect = [*np.minimum(p, self.drag), *abs(p - self.drag)]
-            ratio = min(1, 800 / max(self.W, self.H))
+            ratio = min(1, self.quality.get() / max(self.W, self.H))
             if (
                 self.i != self.drag_frame
                 or min(rect[2] * self.W, rect[3] * self.H) * ratio < 11
@@ -547,6 +680,7 @@ class App(Studio):
                 self.draw()
             elif self.replace_target():
                 self.box = rect
+                self.subject = self.subject or "手动框选"
                 self.anchor = self.i
                 self.invalidate()
                 self.note(f"参考帧 {self.i} · 点击开始分析，向前和向后跟踪")
@@ -626,8 +760,19 @@ class App(Studio):
                     outline=ui.GOLD,
                     width=2,
                 )
-        if self.hud and self.rows is not None and self.mode != 0:
-            trail = self.adjusted[max(0, idx - 30) : idx + 1, :2] / self.size * [w, h]
+        if (
+            self.hud
+            and self.rows is not None
+            and self.mode != 0
+            and (not self.span or self.span[0] <= idx < self.span[1])
+        ):
+            trail = (
+                self.adjusted[
+                    max(self.span[0] if self.span else 0, idx - 30) : idx + 1, :2
+                ]
+                / self.size
+                * [w, h]
+            )
             if self.view:
                 trail = cv.transform(
                     trail[None], e.matrix(self.ms[idx], self.size, w, h)
@@ -639,12 +784,18 @@ class App(Studio):
             if self.box:
                 cx, cy = trail[-1]
                 z = np.linalg.norm(self.ms[idx, 0, :2]) if self.view else 1
-                dx, dy = self.box[2] * w * z / 2, self.box[3] * h * z / 2
+                sx, sy = self.rows[idx, 5:7] if self.rows.shape[1] >= 7 else (1, 1)
+                dx, dy = self.box[2] * w * z * sx / 2, self.box[3] * h * z * sy / 2
+                color = ui.GOLD if self.rows[idx, 4] >= 0.35 else "#ff6f51"
+                dx, dy = min(w / 2, dx), min(h / 2, dy)
                 for a in (-1, 1):
                     for b in (-1, 1):
-                        X, Y = cx + a * dx, cy + b * dy
+                        X, Y = (
+                            np.clip(cx + a * dx, x, x + w),
+                            np.clip(cy + b * dy, y, y + h),
+                        )
                         c.create_line(
-                            X - a * 14, Y, X, Y, X, Y - b * 14, width=3, fill=ui.GOLD
+                            X - a * 14, Y, X, Y, X, Y - b * 14, width=3, fill=color
                         )
         from studio import stamp
 
@@ -713,7 +864,7 @@ class App(Studio):
         self.adjusted = self.rows.copy()
         lo, hi = self.span or (0, len(self.rows))
         self.tracking_info.config(
-            text=f"分析帧数       {hi - lo:,}\n平均质量       {np.mean(self.rows[lo:hi, 4]):.1%}\n手动修正       {len(self.keys)} 帧"
+            text=f"{hi - lo:,} 帧    ·    质量 {np.mean(self.rows[lo:hi, 4]):.1%}    ·    修正 {len(self.keys)} 帧"
         )
         if self.keys:
             ids = sorted(set(self.keys) | {self.anchor})
@@ -838,6 +989,7 @@ class App(Studio):
                 profile=self.profile.get(),
                 points=self.points,
                 box=self.box,
+                subject=self.subject,
                 settings={k: v.get() for k, v in self.v.items()},
                 rows=None if self.rows is None else self.rows.tolist(),
                 size=getattr(self, "size", None),
@@ -871,6 +1023,7 @@ class App(Studio):
             self.quality.set(d.get("quality", 800))
             self.points = d["points"]
             self.box = d["box"]
+            self.subject = str(d.get("subject", ""))[:18]
             self.invalidate()
             for k, v in d["settings"].items():
                 self.v[k].set(v)

@@ -3,7 +3,53 @@ const $=id=>document.getElementById(id);
 const canvas=$('image'),ctx=canvas.getContext('2d');
 const names={uploading:'上传中',preparing:'主机正在读取视频',ready:'素材就绪',queued:'已排队',tracking:'跟踪与稳定',rendering:'正在导出',done:'处理完成',failed:'处理失败',cancelled:'已取消',cancelling:'正在取消'};
 let id=sessionStorage.getItem('job')||'',state='',method='光流',mode='auto',poster=null,box=null,points=[],origin=null,timer=0;
-const messages={auto:'自动跟踪画面特征，保留自然运镜。',point:'点击当前帧中一个清晰的特征点。',multi:'在同一物体上点击 2 至 10 个特征点。',box:'在当前帧拖框选择商品，玻璃罐建议框住瓶盖。'};
+let draft=null,dragId=null,requestId=0;
+function theme(day){
+  document.documentElement.dataset.theme=day?'day':'night';
+  $('theme').textContent=day?'月夜':'晨雾';
+  document.querySelector('[name="theme-color"]').content=day?'#e6f1ff':'#09111e';
+  try{localStorage.setItem('glass',day?'day':'night')}catch{}
+}
+try{theme(localStorage.getItem('glass')==='day')}catch{theme(false)}
+$('theme').onclick=()=>theme(document.documentElement.dataset.theme!=='day');
+function resetOptions(){
+  draft=null;dragId=null;requestId++;
+  $('choices').replaceChildren();$('choices').hidden=true;
+  $('subject').hidden=true;$('subject').value='';
+  $('detect').textContent='识别主体'
+}
+$('custom').onclick=()=>{
+  if(loading||state!=='ready')return;
+  if(mode!=='box')changeMode('box');
+  $('subject').hidden=false;$('subject').focus()
+};
+$('detect').onclick=async()=>{
+  if(loading||state!=='ready'||!poster)return;
+  const token=++requestId,job=id,at=anchor;
+  $('detect').textContent='正在识别…';error('');
+  try{
+    const resp=await fetch('/api/'+job+'/subjects?anchor='+at);
+    const data=await resp.json();
+    if(token!==requestId||job!==id||at!==anchor||loading)return;
+    if(!resp.ok)throw Error(data.error);
+    const group=$('choices');group.replaceChildren();group.hidden=false;
+    if(!data.choices.length)group.textContent='没有清晰候选，可自定义框选';
+    for(const pick of data.choices){
+      const btn=document.createElement('button'),img=document.createElement('canvas');
+      img.width=86;img.height=72;
+      const [x,y,w,h]=pick.box,W=poster.naturalWidth,H=poster.naturalHeight,k=Math.min(86/(w*W),72/(h*H));
+      img.getContext('2d').drawImage(poster,x*W,y*H,w*W,h*H,(86-k*w*W)/2,(72-k*h*H)/2,k*w*W,k*h*H);
+      btn.append(img,document.createTextNode(pick.name));
+      btn.onclick=()=>{
+        if(at!==anchor||id!==job||loading)return;
+        changeMode('box');box=pick.box;$('subject').value=pick.name;$('subject').hidden=false;render()
+      };
+      group.append(btn)
+    }
+  }catch(e){if(token===requestId)error(e.message)}
+  finally{if(token===requestId)$('detect').textContent='识别主体'}
+};
+const messages={auto:'自动跟踪画面特征，保留自然运镜。',point:'点击当前帧中一个清晰的特征点。',multi:'在同一物体上点击 2 至 10 个特征点。',box:'先选候选主体，或在画面上拖框。'};
 $('endpoint').value=location.origin+'/mcp';
 $('endpoint').onclick=e=>e.target.select();
 const error=msg=>{$('error').textContent=msg};
@@ -22,14 +68,15 @@ function render(){
   let w=canvas.width,h=canvas.height;
   ctx.drawImage(poster,0,0,w,h);
   ctx.strokeStyle='#ffd60a';ctx.lineWidth=Math.max(2,w/220);
-  if(box)ctx.strokeRect(box[0]*w,box[1]*h,box[2]*w,box[3]*h);
+  const region=draft||box;
+  if(region)ctx.strokeRect(region[0]*w,region[1]*h,region[2]*w,region[3]*h);
   for(const p of points){
     ctx.beginPath();ctx.arc(p[0]*w,p[1]*h,Math.max(6,w/55),0,Math.PI*2);ctx.stroke()
   }
   $('reset').hidden=state!=='ready'||(!box&&!points.length)
 }
 function changeMode(value){
-  mode=value;box=null;points=[];origin=null;
+  resetOptions();mode=value;box=null;points=[];origin=null;
   for(const btn of $('modes').children)btn.classList.toggle('on',btn.dataset.mode===mode);
   $('hint').textContent=messages[mode];render()
 }
@@ -62,22 +109,26 @@ canvas.onpointerdown=e=>{
   if(state!=='ready'||loading||!e.isPrimary||mode==='auto')return;
   error('');canvas.setPointerCapture(e.pointerId);
   const p=coords(e);
-  if(mode==='box'){origin=p;box=null}
+  if(mode==='box'){origin=p;draft=null;dragId=e.pointerId}
   else if(mode==='point')points=[p];
   else if(points.length<10)points.push(p);
   render()
 };
 canvas.onpointermove=e=>{
-  if(!origin||!e.isPrimary)return;
+  if(!origin||!e.isPrimary||dragId!==e.pointerId)return;
   const [x,y]=coords(e),[a,b]=origin;
-  box=[Math.min(x,a),Math.min(y,b),Math.abs(x-a),Math.abs(y-b)];render()
+  draft=[Math.min(x,a),Math.min(y,b),Math.abs(x-a),Math.abs(y-b)];render()
 };
 canvas.onpointerup=e=>{
-  if(!origin)return;
-  canvas.onpointermove(e);origin=null;
-  if(box[2]<.05||box[3]<.05){box=null;error('请框选更大的区域');render()}
+  if(!origin||dragId!==e.pointerId)return;
+  canvas.onpointermove(e);origin=null;dragId=null;
+  if(!draft||draft[2]<.05||draft[3]<.05)error('选框太小，原有选择已保留');
+  else box=draft;
+  draft=null;render()
 };
-canvas.onpointercancel=()=>{origin=null};
+canvas.onpointercancel=e=>{
+  if(dragId===e.pointerId){origin=null;draft=null;dragId=null;render()}
+};
 $('reset').onclick=()=>changeMode(mode);
 let anchor=0,info=null,src="",loading=false,serial=0,seekTimer;
 function stamp(i){$('stamp').textContent=(i/info.fps).toFixed(2)+' s · 第 '+(i+1)+' / '+info.frames+' 帧'}
@@ -95,7 +146,7 @@ function seek(i){
     const pic=new Image();
     pic.onload=()=>{
       if(ticket!==serial||state!=='ready')return;
-      if(anchor!==i){points=[];box=null;origin=null}
+      if(anchor!==i){resetOptions();points=[];box=null;origin=null}
       anchor=i;poster=pic;loading=false;render();$('submit').disabled=false
     };
     pic.onerror=()=>{
@@ -164,7 +215,7 @@ async function poll(){
 }
 function reset(){
   clearTimeout(timer);
-  serial++;clearTimeout(seekTimer);anchor=0;loading=false;info=null;src='';points=[];box=null;origin=null;$('scrub').hidden=true;
+  resetOptions();serial++;clearTimeout(seekTimer);anchor=0;loading=false;info=null;src='';points=[];box=null;origin=null;$('scrub').hidden=true;
   sessionStorage.removeItem('job');id='';state='';poster=null;
   canvas.hidden=true;$('empty').hidden=false;$('task').hidden=true;
   $('reset').hidden=true;$('new').disabled=false;$('controls').disabled=false;
@@ -186,7 +237,7 @@ function syncList(){
   $('all').disabled=sending||loading||!ready||[...library.values()].some(d=>d.state==='preparing');
 }
 function config(){
-  return {mode,anchor,box,points,method,profile:$('profile').value,strength:+$('strength').value,
+  return {mode,anchor,box,points,method,subject:$('subject').value,profile:$('profile').value,strength:+$('strength').value,
     curve:$('curve').value,sound:$('sound').value,width:+$('quality').value,head:+$('head').value,tail:+$('tail').value}
 }
 function remember(){
@@ -203,6 +254,7 @@ function restore(d){
   $('quality').value=p.width;$('curve').value=p.curve;$('sound').value=p.sound;
   $('methods').querySelector('[data-method="'+p.method+'"]').click();
   $('head').value=p.head;$('tail').value=p.tail;anchor=p.anchor;points=p.points;box=p.box;
+  $('subject').value=p.subject||'';$('subject').hidden=!p.subject;
 }
 function trimBounds(p,v){
   const fps=v.frames/v.duration;
