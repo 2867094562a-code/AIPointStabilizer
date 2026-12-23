@@ -39,6 +39,10 @@ final class Preview extends View {
             double[] stamps=new double[n];
             int used=0;
             long prev=-100000;
+            // Keep the extra motion samples only if the proxy fits a bounded
+            // fraction of the heap, including features and colour descriptors.
+            long allowance=Math.min(60L<<20,Runtime.getRuntime().maxMemory()/5);
+            long interval=29500;
             Canvas thumbnails=null;
             for(int i=0;i<n;i++){
                 if(Thread.currentThread().isInterrupted())throw new InterruptedException();
@@ -49,6 +53,7 @@ final class Preview extends View {
                     int w=sample.getWidth(),h=sample.getHeight();
                     if(Math.min(w,h)<48)throw new IOException("画面太窄");
                     clip.motion=new Motion(w,h);clip.product=new Product(w,h);
+                    if(n*(w*h*5L/4+10000)<=allowance)interval=15000;
                     small=Bitmap.createBitmap(w,h,Bitmap.Config.ARGB_8888);
                     max=Math.min(512,(int)Math.sqrt(budget/(4.05*n)*Math.max(w,h)/Math.min(w,h)));
                     clip.strip=Bitmap.createBitmap(1080,108,Bitmap.Config.ARGB_8888);
@@ -68,7 +73,7 @@ final class Preview extends View {
                     int a=clip.w/2,b=clip.h/2,r=Math.min(a,b);
                     thumbnails.drawBitmap(frame,new Rect(a-r,b-r,a+r,b+r),new Rect(j*90,0,j*90+90,108),scale);
                 }
-                if(us-prev>=29500||i==n-1){
+                if(us-prev>=interval||i==n-1){
                     prev=us;stamps[used++]=us/(ms*1000.);
                     int w=small.getWidth(),h=small.getHeight();
                     new Canvas(small).drawBitmap(frame,null,new Rect(0,0,w,h),scale);
@@ -82,7 +87,7 @@ final class Preview extends View {
                 }
                 if(i%12==0)s.note("正在分析画面  "+(i+1)*100/n+"%");
             }
-            clip.motion.stamps=Arrays.copyOf(stamps,used);
+            clip.motion.setTimes(Arrays.copyOf(stamps,used),ms);
             small.recycle();
         }finally{if(file.exists())file.delete();}
         try{clip.audio=Music.read(s,src,true);}catch(Exception ignored){}

@@ -15,6 +15,7 @@
 | desktop.py | Windows 主界面、分段选择、开关、工具栏和窗口尺寸适配 |
 | studio.py | 主时间轴直接编辑、预览传输与素材库 |
 | preview.py | 后台 JPEG 代理、声音和插帧显示，禁止从工作线程访问 Tk |
+| stabilize.py / test_stabilize.py | 局部线性趋势、冲击检测、按片段推荐和暗景回归 |
 | shape_track.py | 轮廓融合、旋转缩放趋势、预判裁切边界 |
 | main.py | Tk 中文界面、后台任务、原始与稳定预览、轨迹修正、项目读写 |
 | engine.py | 视频解码、光流与 AI 跟踪、轨迹平滑、裁切、FFmpeg 导出 |
@@ -33,7 +34,7 @@
 
 ## 在这台电脑上工作
 
-源码位于 E:\AIPointStabilizer，部署副本位于 E:\Apps\AIPointStabilizer-0.11.1。只在源码目录修改代码，工作区的 dist 是可重建产物。部署副本独立于源码，不会随着 git pull 自动改变。当前用户的模型缓存在 %LOCALAPPDATA%\AIPointStabilizer。视频及 .aipoint、.aps、.apsbatch 文件归用户所有，发布时排除。
+源码位于 E:\AIPointStabilizer，部署副本位于 E:\Apps\AIPointStabilizer-0.11.2。只在源码目录修改代码，工作区的 dist 是可重建产物。部署副本独立于源码，不会随着 git pull 自动改变。当前用户的模型缓存在 %LOCALAPPDATA%\AIPointStabilizer。视频及 .aipoint、.aps、.apsbatch 文件归用户所有，发布时排除。
 
 在 PowerShell 中执行下列命令，首次配置按 README 创建虚拟环境。避免使用全局 Python 中的多份 OpenCV。
 

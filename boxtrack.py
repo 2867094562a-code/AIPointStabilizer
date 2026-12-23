@@ -168,6 +168,13 @@ class BoxTracker:
         self.texture = self.pattern.std() > 9
         self.age = 0
         self.background = gray
+        # Dark sky and asphalt can dominate the global median during a pan.
+        # Test stationary background on textured pixels outside the subject too.
+        edge = cv.Canny(gray, 35, 90)
+        x, y, w, h = clipped_rect(center, wh * 1.6, gray.shape)
+        edge[y : y + h, x : x + w] = 0
+        points = np.flatnonzero(edge)
+        self.landmarks = points[:: max(1, len(points) // 450)]
         self.initial = center.copy()
         self.foreground_age = 0
         self.still_frames = 0
@@ -201,6 +208,11 @@ class BoxTracker:
             return None
         drift = cv.absdiff(self.background[::6, ::6], gray[::6, ::6])
         still = np.median(drift) <= 5 and np.mean(drift > 25) < 0.155
+        if still and len(self.landmarks) >= 28:
+            values = gray.flat[self.landmarks].astype(np.int16)
+            still = (
+                np.mean(abs(values - self.background.flat[self.landmarks]) > 18) < 0.29
+            )
         self.still_frames = self.still_frames + 1 if still else 0
         if self.still_frames < 12 and self.bright is None:
             return None
@@ -364,6 +376,10 @@ class BoxTracker:
             center = 0.6 * vit + 0.4 * pred
             quality = 0.4
         moving = self.moving_object(gray, prev + self.velocity)
+        # Never let a frame difference displace a jointly confirmed landmark.
+        if support and color is not None and count >= 6 and score > 0.60:
+            moving = None
+            self.foreground_age = 0
         if moving is not None and not (self.mark.active and self.mark.cap):
             distance = np.linalg.norm((moving - prev) / self.base)
             gap = np.linalg.norm((center - moving) / self.base)
@@ -422,8 +438,11 @@ def smooth_boxes(rows, corrections, fps):
     # Blend slow drift corrections, preserve fast real motion and bridge short gaps.
     offset = np.cumsum(corrections, axis=0)
     offset[0] = 0
+    # For well-observed boxes use optical flow at high frequencies. Colour
+    # and detector updates have pixel quantisation and should correct drift.
+    sigma = max(1.2, min(7.5, (0.105 if len(good) > 0.95 * len(rows) else 0.043) * fps))
     smooth = cv.GaussianBlur(
-        offset, (1, 17), max(1.2, min(3.5, 0.043 * fps)), borderType=cv.BORDER_REPLICATE
+        offset, (1, 2 * round(3 * sigma) + 1), sigma, borderType=cv.BORDER_REPLICATE
     )
     rows[:, :2] += smooth - offset
     # Pin the reference itself without adding its one-sided boundary

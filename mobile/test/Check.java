@@ -61,7 +61,7 @@ public final class Check {
         for(double x:new double[]{-90,25,25,25,190})
             cut.path.add(new double[]{x,x,0,0,x,x,0,0});
         require(java.util.Arrays.equals(cut.range(.12,.75,1000),new int[]{1,4}));
-        for(int id=0;id<6;id++)for(double[] row:cut.solve(id,95,1,4))
+        for(int id=0;id<Motion.MODES.length;id++)for(double[] row:cut.solve(id,95,1,4))
             require(java.util.Arrays.equals(row,new double[]{0,0,0,1}));
         prod.track(new double[]{.25,.25,.5,.5},false,2,1,4);
         require(prod.centers[1][0]==70&&prod.centers[3][0]==74);
@@ -84,7 +84,7 @@ public final class Check {
         double[][] savedPath=packageTrack.centers;
         try{packageTrack.track(new double[]{0,0,.01,.02},false);require(false);}
         catch(IllegalArgumentException expected){require(packageTrack.centers==savedPath);}
-        for(int i=0;i<6;i++){
+        for(int i=0;i<Motion.MODES.length;i++){
             double[][] stable=m.solve(i,100);
             require(stable[1][0]<=0&&stable[1][3]>=1&&stable[1][3]<=1.22);
             double[] neutral=m.solve(i,0)[0];require(neutral[0]==0&&neutral[3]==1);
@@ -133,6 +133,6 @@ public final class Check {
         catch(IOException expected){}
         try{Advisor.ask("http://example.invalid/v1","mock","test-only",m,null,900);throw new AssertionError();}
         catch(IOException expected){}
-        System.out.println("PASS: local motion; six modes; retiming; music sync; MiMo and compatible mock; invalid range and URL");
+        System.out.println("PASS: local motion; seven modes; retiming; music sync; MiMo and compatible mock; invalid range and URL");
     }
 }

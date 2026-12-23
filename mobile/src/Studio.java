@@ -32,6 +32,8 @@ public final class Studio extends Activity {
     TextView status,clock,level,hint;
     Button transport,compare,save,add,ai;
     Button[] types=new Button[6];
+    Button recommend;
+    int recommended=0;
     SeekBar strength;
     int mode=0,amount=85,width=9,height=16,ms;
     boolean raw,ready,busy;
@@ -109,7 +111,8 @@ public final class Studio extends Activity {
                 product.track(box,false,at,range[0],range[1]);
                 runOnUiThread(()->{
                     if(isDestroyed())return;
-                    subject=label;raw=false;comparison();amount=95;setBusy(false);select(4);
+                    subject=label;raw=false;comparison();setBusy(false);
+                    amount=mode==Motion.IMPACT?100:95;select(mode==Motion.IMPACT?mode:4);
                 });
             }catch(Exception ex){runOnUiThread(()->{raw=false;comparison();select(mode);fail("跟踪失败，已保留原选择");});}
         });
@@ -613,7 +616,9 @@ public final class Studio extends Activity {
             b.setCompoundDrawablePadding(dp(4));b.setLayoutParams(new LinearLayout.LayoutParams(0,-1,1));
         }
         LinearLayout control=row(panels[0],34);
-        label(control,"强度",13,FG,false);
+        recommend=button(control,"推荐",PANEL,v->motionMenu());
+        recommend.setTextSize(12);recommend.setTextColor(BLUE);fixed(recommend,82,32);
+        label(control,"强度",12,FG,false);
         strength=bar(control,100,85,n->{if(!busy){amount=n;select(mode);}});
         level=label(control,"85%",13,BLUE,false);fixed(level,52,34);level.setGravity(Gravity.CENTER);
         LinearLayout intro=row(panels[0],56);
@@ -684,9 +689,28 @@ public final class Studio extends Activity {
         if(busy)getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         else getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
     }
+    void motionMenu(){
+        if(busy||!ready||motion==null||overlay.drawing)return;
+        pause();
+        Sheet sheet=new Sheet("本地防抖推荐");
+        String[] reason={"轻微手震，减少裁切","上下起伏或旋转，增强多向补偿",
+            "保留持续横移，减弱纵向晃动","锁住机位，适合静态构图","优先稳住主体中心",
+            "抑制画面忽大忽小，保留缓慢推近","横跳或突然颠簸，固定倍率，不额外旋转"};
+        if(product.centers!=null&&product.quality<.6)
+            sheet.detail("跟踪信心较低，建议先定位跟丢位置并重新框选。");
+        sheet.detail("当前片段建议使用「"+Motion.MODES[recommended]+"」。"+reason[recommended]+"。");
+        sheet.action("应用推荐 · "+Motion.MODES[recommended],true,()->{
+            amount=recommended==0?80:100;raw=false;comparison();select(recommended);
+        });
+        if(recommended!=Motion.IMPACT)
+            sheet.action("急抖修复 · 突然跳动",false,()->{amount=100;raw=false;comparison();select(Motion.IMPACT);});
+        sheet.detail("手持 · 细微手震　　步行 · 上下颠簸和旋转\n跟拍 · 流畅横移　　定机位 · 固定构图\n居中 · 主体漂移　　推拉 · 远近呼吸\n仅在手机上分析运动，保留当前选框。");
+        sheet.show();
+    }
+
     void select(int id){
         mode=id;
-        if(types[0].getCompoundDrawables()[1]==null||!types[id].isSelected())for(int j=0;j<types.length;j++){
+        if(types[0].getCompoundDrawables()[1]==null||id>=types.length||!types[id].isSelected())for(int j=0;j<types.length;j++){
             types[j].setSelected(j==id);
             int tint=j==id?BLUE:DIM;
             types[j].setTextColor(tint);
@@ -696,12 +720,19 @@ public final class Studio extends Activity {
         if(motion!=null){
             int[] range=motion.range(timeline.start,timeline.end,ms);
             if(range[0]>=range[1]){data=null;note("未找到有效画面");return;}
+            recommended=motion.recommend(range[0],range[1]);
+            recommend.setText(id==Motion.IMPACT?"急抖修复 ▾":"推荐 ▾");
+            recommend.setBackground(round(id==Motion.IMPACT?ACC:PANEL,15));
+            recommend.setTextColor(id==Motion.IMPACT?Color.WHITE:BLUE);
             data=product.solve(motion,mode,amount,range[0],range[1]);
             roi.setText(product.centers==null?"手动框选":"重新框选");
             roi.setTextColor(product.centers==null?FG:MINT);
             screen.refresh();overlay.invalidate();
             double zoom=1;for(double[] a:data)zoom=Math.max(zoom,a[3]);
-            status.setText((product.centers==null?Motion.MODES[id]:product.quality<.6?"跟踪较弱，建议重框":subject+" · 已锁定")+"  ·  放大 "+Math.round(zoom*100)+"%");
+            String info=Motion.MODES[id]+(product.centers==null?"":" · 已锁定");
+            String tip=product.centers!=null&&product.quality<.6?"跟踪较弱，建议重框":
+                (id==recommended?"已用推荐模式":"推荐 · "+Motion.MODES[recommended]);
+            status.setText(info+"  ·  放大 "+Math.round(zoom*100)+"%\n"+tip);
             apply();
         }
     }

@@ -213,8 +213,10 @@ final class Product {
                 if(pos!=null&&pos[2]>ref[2]*.27&&pos[2]<ref[2]*4.8&&
                     pos[3]>.46*ref[3]&&pos[4]>.45*ref[4]&&pos[3]<2.65*ref[3]&&pos[4]<2.65*ref[4]&&
                     Math.hypot((pos[0]-x-ox)/rw,(pos[1]-y-oy)/rh)<.27+Math.min(lost*.04,.4)){
-                    double gain=lost>0?1:compact?.88:.42;
-                    double bound=lost>0?Math.max(rw,rh):Math.max(2.5,.065*Math.min(rw,rh));
+                    // Colour can fragment under flickering lights. Give local block
+                    // motion priority while it still agrees across the selected area.
+                    double gain=lost>0?1:flow&&count>=3?.22:compact?.80:.42;
+                    double bound=lost>0?Math.max(rw,rh):Math.max(1.5,.055*Math.min(rw,rh));
                     x+=Motion.limit(gain*(pos[0]-x-ox),bound);
                     y+=Motion.limit(gain*(pos[1]-y-oy),bound);trust=.94;
                     double zx=pos[3]/ref[3],zy=cap?zx:pos[4]/ref[4];
@@ -248,8 +250,13 @@ final class Product {
     double[][] solve(Motion motion,int mode,int strength,int lo,int hi){
         if(centers!=null&&(lo!=trackedLo||hi!=trackedHi))
             throw new IllegalArgumentException("请按当前范围重新跟踪");
-        double[][] local=motion.solve(mode,strength,lo,hi);
-        if(centers!=null)local=lock(local,strength,Arrays.copyOfRange(centers,lo,hi));
+        double[][] local;
+        if(mode==Motion.IMPACT){
+            local=motion.impact(strength,lo,hi,centers);
+        }else{
+            local=motion.solve(mode,strength,lo,hi);
+            if(centers!=null)local=lock(local,strength,motion.subjectPath(centers,lo,hi));
+        }
         int n=motion.path.size();
         if(local.length==n)return local;
         double[][] full=new double[n][];

@@ -98,6 +98,41 @@ def adjust(rows, size, keys, anchor, lo, hi):
     return adjusted
 
 
+def apply_stabilization(clips, preset=None):
+    """Apply one preset or recommend per analyzed cut without losing corrections."""
+    from presets import PROFILES
+    from stabilize import recommend
+
+    applied = {}
+    for d in clips:
+        name = preset
+        if d["mode"] == 4:
+            continue
+        if name is None:
+            if not current(d):
+                continue
+            lo, hi = bounds(d)
+            keys = valid_keys(d["keys"], d["anchor"], lo, hi)
+            rows = adjust(d["rows"], d["size"], keys, d["anchor"], lo, hi)
+            name, _ = recommend(rows[lo:hi], d["size"], d["fps"])
+            if not name:
+                continue
+        d["profile"] = name
+        d["settings"].update(
+            dict(
+                zip(
+                    ("strength", "smooth", "keep", "zoom", "lock", "rotate", "scale"),
+                    PROFILES[name],
+                )
+            )
+        )
+        d["settings"].update(lock=bool(d["mode"]), crop=True)
+        if name == "手持轻稳" and d["mode"] == 3:
+            d["settings"]["scale"] = True
+        applied[name] = applied.get(name, 0) + 1
+    return applied
+
+
 def remember(a):
     if not a.path:
         return
@@ -476,9 +511,9 @@ def guide(a, window):
             used=None,
             error="",
         )
-        if mode == 3 and d["profile"] != "云台步行":
+        if mode == 3 and d["profile"] not in ("云台步行", "推拉防抖", "急抖修复"):
             d["profile"] = "自定义"
-        d["settings"].update(lock=True, scale=True)
+        d["settings"].update(lock=True, scale=d["profile"] != "急抖修复")
         a.failures.pop(p, None)
     if a.path in todo:
         restore(a, a.clips[a.path])
@@ -606,7 +641,7 @@ def panel(a):
                 name = name[:9] + "…" + name[-8:]
             listing.insert(
                 "end",
-                f"{i + 1:02}    {name}      {cut['start']:.2f} – {cut['end']:.2f} s      {MODES[d['mode']]}      {QUALITY[d['width']]}      {status(d)}",
+                f"{i + 1:02}    {name}      {cut['start']:.2f} – {cut['end']:.2f} s      {MODES[d['mode']]}   {d['profile']}   {QUALITY[d['width']]}   {status(d)}",
             )
             if problem(d) or d.get("error"):
                 listing.itemconfig(i, fg=ui.GOLD)
@@ -697,45 +732,33 @@ def panel(a):
         kind="quiet",
     )
 
-    def gimbal():
-        from presets import PROFILES
+    def apply_modes(preset=None):
+        counts = apply_stabilization((a.clips[p] for p in a.paths), preset)
+        if counts:
+            restore(a, a.clips[a.path])
+            refresh()
+        result = " · ".join(f"{key} {n} 条" for key, n in counts.items())
+        skipped = len(a.paths) - sum(counts.values())
+        if not result:
+            result = "请先全部分析，确认跟踪质量。商品模式保留原预设"
+        msg.config(text=result + (f" · 跳过 {skipped} 条" if skipped else ""))
 
-        for p in a.paths:
-            d = a.clips[p]
-            if d["mode"] == 4:
-                continue
-            d["profile"] = "云台步行"
-            d["settings"].update(
-                dict(
-                    zip(
-                        (
-                            "strength",
-                            "smooth",
-                            "keep",
-                            "zoom",
-                            "lock",
-                            "rotate",
-                            "scale",
-                        ),
-                        PROFILES["云台步行"],
-                    )
-                )
-            )
-            d["settings"].update(lock=bool(d["mode"]), crop=True)
-        restore(a, a.clips[a.path])
-        refresh()
-        msg.config(
-            text="已应用云台步行 · 全局保留横移，选点和框选锁定位置。商品模式沿用原预设。"
+    modes = tk.Menu(w, tearoff=False, bg=ui.PANEL, fg=ui.FG)
+    modes.add_command(label="按已分析轨迹逐条推荐并应用", command=apply_modes)
+    modes.add_separator()
+    for name in ("云台步行", "急抖修复", "推拉防抖", "步行强稳", "横移跟拍"):
+        modes.add_command(
+            label="整批" + name, command=lambda name=name: apply_modes(name)
         )
 
     ui.action(ops, "逐条框选", lambda: guide(a, w), 112, kind="accent")
     ui.action(
         ops,
-        "整批云台步行",
-        gimbal,
+        "整批防抖 ▾",
+        lambda: modes.tk_popup(w.winfo_pointerx(), w.winfo_pointery()),
         116,
         kind="quiet",
-        tip="对所有非商品素材应用云台步行参数，保留已选目标和轨迹",
+        tip="全部分析后可逐条推荐，或统一设置非商品模式的防抖参数",
     )
     ui.action(ops, "全部分析", lambda: start(True), 96, kind="quiet")
     ui.action(ops, "分析选中", lambda: start(False), 96, kind="quiet")

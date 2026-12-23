@@ -889,13 +889,41 @@ def inspector(app, parent, profiles, limits):
     )
 
     def popup():
+        name, reason = app.suggestion()
+        label = (
+            "推荐 " + name + "  ·  " + reason
+            if name
+            else "分析并应用本地推荐"
+            if app.rows is None
+            else reason
+        )
+        menu.entryconfigure(
+            0, label=label, state="normal" if name or app.rows is None else "disabled"
+        )
         menu.tk_popup(
             picker.winfo_rootx(), picker.winfo_rooty() + picker.winfo_height()
         )
 
     picker = action(head, "自定义", popup, 115, "right", kind="quiet", icon="down")
+    menu.add_command(label="分析并应用本地推荐", command=app.apply_suggestion)
+    menu.add_separator()
+    hints = {
+        "急抖修复": "横跳、突然颠簸",
+        "推拉防抖": "远近呼吸",
+        "云台步行": "上下起伏",
+        "步行强稳": "多向晃动与旋转",
+        "横移跟拍": "保留横向运镜",
+        "定机位": "固定构图",
+        "低裁切": "画面边缘优先",
+        "商品环绕": "绕拍主体",
+        "盒装防抖": "保持直边",
+        "手持轻稳": "细微手震",
+    }
     for name in profiles:
-        menu.add_command(label=name, command=lambda name=name: app.use_profile(name))
+        menu.add_command(
+            label=name + "    " + hints[name],
+            command=lambda name=name: app.use_profile(name),
+        )
     app.profile.trace_add("write", lambda *_: picker.set(caption=app.profile.get()))
     body = tracking
     heading = row(body, 41)

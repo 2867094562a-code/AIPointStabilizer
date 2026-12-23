@@ -12,6 +12,8 @@ from pathlib import Path
 import cv2 as cv
 import numpy as np
 
+from stabilize import trend, shock_weight
+
 cv.setNumThreads(min(6, os.cpu_count() or 2))
 cv.ocl.setUseOpenCL(False)
 MODEL = Path(os.getenv("LOCALAPPDATA", Path.home())) / "AIPointStabilizer" / "vit.onnx"
@@ -101,6 +103,34 @@ def scene_depth(a, b):
     if min(span / a.shape[::-1]) < 0.28 or not 0.935 < step < 1.07:
         return 0.0
     return np.log(step)
+
+
+def box_depth(p, q, m):
+    """Only compensate the scale supported along both local axes.
+
+    During an orbit a lamp or a box face can widen without growing taller.
+    A similarity fit alone interprets that shear as camera push/pull.
+    """
+    inside = np.linalg.norm(q - (p @ m[:2, :2].T + m[:2, 2]), axis=1) < 2.0
+    if np.count_nonzero(inside) < 8:
+        return None
+    a, b = p[inside].astype(float), q[inside].astype(float)
+    a -= a.mean(0)
+    b -= b.mean(0)
+    cov = a.T @ a
+    if np.linalg.eigvalsh(cov)[0] < len(a) * 20:
+        return None
+    stretch = np.linalg.svd(np.linalg.solve(cov, a.T @ b), compute_uv=False)
+    if stretch[0] > 1.12 or stretch[1] < 0.89:
+        return None
+    hi, lo = np.log(stretch)
+    step = np.log(np.linalg.norm(m[0, :2]))
+    if hi - lo < 0.003:
+        return step
+    # Shrink an ambiguous estimate toward the common part of both scales.
+    common = max(lo, 0) + min(hi, 0)
+    trust = np.clip((0.011 - (hi - lo)) / 0.008, 0, 1)
+    return trust * step + (1 - trust) * common
 
 
 def local_motion(prev, gray, p, q, good, M):
@@ -363,10 +393,14 @@ def _pass(path, points, box, progress, width, product, start, back, meta):
                     )
                     center, score, reliable = target.advance(f, g, M, score, count)
                     if not product:
-                        if reliable and score >= 0.35 and use_local:
-                            zoom_steps.append(np.log(np.linalg.norm(M[0, :2])))
-                        else:
-                            zoom_steps.append(scene_depth(prev, g))
+                        local = (
+                            box_depth(p[good], q[good], M)
+                            if reliable and score >= 0.35 and use_local
+                            else None
+                        )
+                        zoom_steps.append(
+                            local if local is not None else scene_depth(prev, g)
+                        )
                     if not reliable or score < 0.35:
                         T = Tprev.copy()
                     predicted = (T @ [*A, 1])[:2]
@@ -529,6 +563,8 @@ def transforms(
         full = np.tile(np.eye(3)[:2], (len(rows), 1, 1))
         full[lo:hi] = data
         return full, z
+    if strength == 0:
+        return np.tile(np.eye(3)[:2], (len(rows), 1, 1)), 1.0
     x = rows[:, :4].copy()
     x[:, 2] = np.unwrap(x[:, 2])
     # Isolated low confidence frames are interpolated before filtering.
@@ -537,39 +573,76 @@ def transforms(
         # Box depth also has independent scene measurements across occlusions.
         for j in range(3 if rows.shape[1] == 7 and not product else 4):
             x[:, j] = np.interp(np.arange(len(x)), good, x[good, j])
+    if (
+        profile == "急抖修复"
+        and not lock
+        and rows.shape[1] == 5
+        and np.allclose(x[0, :2], np.asarray(size) / 2)
+    ):
+        # Recover translation measured at a fixed image centre. A virtual
+        # landmark can leave the frame during long, parallax-heavy pans.
+        center = np.asarray(size) / 2
+        q = x[:, :2] - center
+        angle, logz = np.diff(x[:, 2:4], axis=0).T
+        k = np.exp(np.clip(logz, -0.2, 0.2))[:, None]
+        moved = k * (
+            q[:-1] * np.cos(angle)[:, None]
+            + q[:-1, ::-1] * [-1, 1] * np.sin(angle)[:, None]
+        )
+        x[1:, :2] = center + np.cumsum(q[1:] - moved, axis=0)
     sigma = max(0.5, fps * smooth / 180)
-    y = cv.GaussianBlur(
-        x, (1, 2 * int(3 * sigma) + 1), sigma, borderType=cv.BORDER_REPLICATE
-    )
-    target = (
-        x[min(anchor, len(x) - 1)] if lock else y * keep / 100 + x[0] * (1 - keep / 100)
-    )
+    target = x[min(anchor, len(x) - 1)]
     if product and lock:
         target = target.copy()
         target[:2] = (x[:, :2].max(0) + x[:, :2].min(0)) / 2
         target[0] = np.clip(target[0], size[0] * 0.47, size[0] * 0.53)
         # Preserve slow orbit/approach, cancel fast roll and changes in apparent depth.
-        from shape_track import blur
-
-        target[2:] = 0
         target = np.broadcast_to(target, x.shape).copy()
-        target[:, 2:] = blur(x[:, 2:], max(1, fps * smooth / 145))
+        target[:, 2:] = trend(x[:, 2:], max(1, min(fps * 0.22, fps * smooth / 145)))
+    # Preserve the selected pose for a static shot. In follow modes local
+    # perspective change is not a request to rotate the whole frame.
+    if not lock:
+        target = trend(x, sigma) * keep / 100 + x[0] * (1 - keep / 100)
     d = (target - x) * strength / 100
+    if (
+        lock
+        and not product
+        and profile != "定机位"
+        and keep > 0
+        and np.ptp(x[:, 2]) > 0.07
+    ):
+        d[:, 2] = np.clip(
+            (trend(x[:, 2], min(sigma, fps * 0.18)) - x[:, 2]) * strength / 100,
+            -0.07,
+            0.07,
+        )
     if scale and lock and not product and profile != "定机位":
         # Keep intentional pushes. Suppress fast breathing around the slow trend.
-        from shape_track import blur
-
-        slow = blur(x[:, 3], max(0.85, min(sigma, fps * 0.19)))
+        slow = trend(x[:, 3], max(0.85, min(sigma, fps * 0.19)))
         if np.ptp(slow) < 0.035 and np.ptp(x[:, 3]) < 0.145:
             slow[:] = x[min(anchor, len(x) - 1), 3]
         d[:, 3] = np.clip((slow - x[:, 3]) * strength / 100, -0.075, 0.075)
+    if profile == "急抖修复":
+        if lock:
+            # Balance the available margin for the chosen subject.
+            mid = (x[:, :2].max(0) + x[:, :2].min(0)) / 2
+            d[:, :2] = (mid - x[:, :2]) * strength / 100
+        else:
+            # Preserve long pans while smoothing an impact over a wider window.
+            impact = shock_weight(x[:, :2], size, fps)[:, None]
+            hard = trend(x[:, :2], max(1, sigma * 1.32))
+            d[:, :2] += impact * (hard - trend(x[:, :2], sigma)) * strength / 100
+    if profile == "推拉防抖":
+        if not lock:
+            d[:, :2] *= 0.45
+        d[:, 3] = np.clip(
+            (trend(x[:, 3], sigma) - x[:, 3]) * strength / 100, -0.075, 0.075
+        )
     if profile == "云台步行" and not lock:
         # Keep the direction of a deliberate pan. Vertical travel is more
         # affected by footsteps than horizontal travel on a gimbal.
-        from shape_track import blur
-
-        d[:, 0] *= 0.45
-        d[:, 1] = (blur(x[:, 1], max(sigma, fps * 0.33)) - x[:, 1]) * strength / 100
+        d[:, 0] *= 0.45 + 0.55 * shock_weight(x[:, :2], size, fps)
+        d[:, 1] = (trend(x[:, 1], max(sigma, fps * 0.33)) - x[:, 1]) * strength / 100
     if profile == "横移跟拍":
         d[:, 0] *= 0.24
     if product:

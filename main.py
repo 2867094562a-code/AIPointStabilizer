@@ -74,6 +74,7 @@ def btn(p, s, fn, side="left", bg=GRAY, **kw):
 
 import desktop as ui
 from presets import PROFILES
+from stabilize import recommend
 from studio import Studio
 
 
@@ -82,7 +83,7 @@ class App(Studio):
         self.r = r
         self.retiring = []
         self.lan_host = self.lan_window = None
-        r.title("AI Point Stabilizer  ·  Windows 0.11.1")
+        r.title("AI Point Stabilizer  ·  Windows 0.11.2")
         r.configure(bg=ui.BG)
         r.minsize(1080, 655)
         r.geometry(
@@ -359,11 +360,30 @@ class App(Studio):
         self.hudbtn.set(active=self.hud)
         self.draw()
 
+    def suggestion(self):
+        if self.rows is None or batch.issue(batch.state(self)):
+            return None, "请先分析当前片段和代理画质"
+        lo, hi = self.active_span()
+        return recommend(self.adjusted[lo:hi], self.size, self.fps)
+
+    def apply_suggestion(self):
+        if self.busy:
+            return
+        if self.rows is None or batch.issue(batch.state(self)):
+            self.analyze(after=self.apply_suggestion)
+            return
+        name, reason = self.suggestion()
+        if name:
+            self.use_profile(name)
+        self.note((name + "  ·  " if name else "") + reason)
+
     def use_profile(self, name):
         if self.busy:
             return
         product = name in ("商品环绕", "盒装防抖")
-        if product != (self.mode == 4):
+        if (product and self.mode != 4) or (
+            self.mode == 4 and name in ("低裁切", "定机位")
+        ):
             if self.choose(4 if product else (3 if self.box else 0)) is False:
                 return
         self.profile.set(name)
@@ -374,7 +394,7 @@ class App(Studio):
             self.v[k].set(v)
             if k in self.labels:
                 self.labels[k].config(text=f"{v}%")
-        if name == "云台步行" and self.mode:
+        if self.mode:
             self.v["lock"].set(True)
         if self.mode == 3 and name == "手持轻稳":
             self.v["scale"].set(True)
@@ -404,14 +424,15 @@ class App(Studio):
             if not mb.askyesno("切换跟踪", msg + "继续吗？", parent=self.r):
                 return False
         self.mode = i
-        gimbal = self.profile.get() == "云台步行" and i != 4
-        self.profile.set("商品环绕" if i == 4 else "云台步行" if gimbal else "自定义")
+        preset = self.profile.get()
+        guided = preset in ("云台步行", "急抖修复", "推拉防抖")
+        self.profile.set("商品环绕" if i == 4 else preset if guided else "自定义")
         for j, b in enumerate(self.modes):
             b.set(active=i == j)
         self.show(0)
         self.v["lock"].set(i > 0)
         if i in (1, 2, 3):
-            self.v["scale"].set(True)
+            self.v["scale"].set(preset != "急抖修复")
         if i == 4:
             for k, v in dict(
                 rotate=True,
@@ -904,9 +925,10 @@ class App(Studio):
             if after:
                 after()
                 return
-            self.note(
-                f"分析完成  ·  低质量帧 {sum(self.adjusted[span[0] : span[1], 4] < 0.35)}  ·  拖动白线对比"
-            )
+            name, reason = self.suggestion()
+            weak = sum(self.adjusted[span[0] : span[1], 4] < 0.35)
+            tip = f"推荐「{name}」" if name else "请检查跟踪"
+            self.note(f"低质量 {weak} 帧  ·  {tip}  ·  {reason}")
 
         self.job(
             lambda p: e.track(
