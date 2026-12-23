@@ -9,6 +9,8 @@ final class Lanes extends View {
     final boolean curve;
     final Paint p=new Paint(Paint.ANTI_ALIAS_FLAG);
     int point;
+    double originalValue;
+    float grabOffset;
     final Path plot=new Path();
     final double[] values={-1,-1,-1,-1,-1};
     final String[] captions=new String[5];
@@ -84,10 +86,22 @@ final class Lanes extends View {
         Timeline t=s.timeline;
         if(s.busy||t==null)return false;
         double u=Math.max(0,Math.min(1,(e.getX()-left())/len()));
-        if(e.getAction()==MotionEvent.ACTION_DOWN){s.pause();point=(int)Math.round(4*u);}
+        if(e.getAction()==MotionEvent.ACTION_DOWN){
+            point=(int)Math.round(4*u);
+            originalValue=curve?t.speeds[point]:t.hero;
+            grabOffset=curve?e.getY()-y(originalValue):0;
+            if(curve&&(Math.abs(grabOffset)>s.dp(14)||Math.abs(e.getX()-x(point*.25))>s.dp(22)))return false;
+            s.pause();
+            if(curve)return true;
+        }
+        if(e.getAction()==MotionEvent.ACTION_CANCEL){
+            if(curve)t.speeds[point]=originalValue;else t.hero=originalValue;
+            s.rebuild();return true;
+        }
         if(curve){
-            double val=2-1.5*(e.getY()-s.dp(22))/(getHeight()-s.dp(36));
-            t.speeds[point]=Math.max(.5,Math.min(2,Math.round(val*20)/20.));
+            double val=2-1.5*(e.getY()-grabOffset-s.dp(22))/(getHeight()-s.dp(36));
+            t.speeds[point]=Math.abs(val-originalValue)<.01?originalValue:
+                Math.max(.5,Math.min(2,Math.round(val*20)/20.));
         }else t.hero=t.source(u*t.length());
         s.rebuild();
         if(e.getAction()==MotionEvent.ACTION_UP){

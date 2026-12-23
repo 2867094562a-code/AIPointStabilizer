@@ -81,7 +81,7 @@ class App(Studio):
         self.r = r
         self.retiring = []
         self.lan_host = self.lan_window = None
-        r.title("AI Point Stabilizer  ·  Windows 0.10.1")
+        r.title("AI Point Stabilizer  ·  Windows 0.10.2")
         r.configure(bg=ui.BG)
         r.minsize(1080, 655)
         r.geometry(
@@ -446,6 +446,7 @@ class App(Studio):
             self.failures.pop(self.path, None)
         self.tracking_info.config(text="")
         self.crop.config(text="")
+        self.track_crop.config(text="")
         self.conf.config(text="")
         s = "\n".join(
             f"●  {i + 1:02}      {x:.1%}   {y:.1%}"
@@ -812,12 +813,11 @@ class App(Studio):
                     width=2,
                 )
         if self.hud and self.rows is not None and self.mode != 0 and lo <= idx < hi:
-            trail = self.adjusted[max(lo, idx - 30) : idx + 1, :2] / self.size * [w, h]
-            if self.view:
-                trail = cv.transform(
-                    trail[None], e.matrix(self.ms[idx], self.size, w, h)
-                )[0]
-            trail += [x, y]
+            span = slice(max(lo, idx - 30), idx + 1)
+            trail = e.trail_points(
+                self.adjusted[span, :2], self.ms[span] if self.view else None
+            )
+            trail = trail / self.size * [w, h] + [x, y]
             if len(trail) > 1:
                 c.create_line(*trail.flatten(), fill=ui.GOLD, width=2)
             self.cross(*trail[-1])
@@ -926,7 +926,15 @@ class App(Studio):
             span=self.span,
             **{k: v.get() for k, v in self.v.items()},
         )
-        self.crop.config(text=f"实际放大  {z:.1%}")
+        if self.v["crop"].get():
+            color = ui.GOLD if z >= 1.25 else ui.GREEN
+            self.track_crop.config(text=f"基础放大 {z:.1%}", fg=color)
+            self.crop.config(
+                text=f"基础放大 {z:.1%}  ·  视野宽度约 {1 / z:.0%}", fg=color
+            )
+        else:
+            self.track_crop.config(text="自动裁切已关", fg=ui.DIM)
+            self.crop.config(text="自动裁切已关  ·  边缘可能拉伸", fg=ui.DIM)
         if self.playing:
             self.request(True)
         self.draw()

@@ -796,7 +796,7 @@ public final class Studio extends Activity {
         LinearLayout panel=new LinearLayout(this);panel.setOrientation(LinearLayout.VERTICAL);panel.setPadding(dp(4),dp(6),dp(4),dp(12));
         Spinner choice=new Spinner(this);
         choice.setAdapter(new ArrayAdapter<String>(this,android.R.layout.simple_spinner_dropdown_item,Advisor.providers));panel.addView(choice);
-        EditText base=input(panel,"HTTPS Base URL"),model=input(panel,"模型名"),key=input(panel,"API Key · 仅本次请求");
+        EditText base=input(panel,"HTTPS Base URL"),model=input(panel,"模型名"),key=input(panel,"API Key · 点击保存后在本机加密存储");
         key.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
         key.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_PASSWORD);
         CheckBox see=new CheckBox(this);see.setText("发送 7 张缩略图，识别商品与镜头");panel.addView(see);
@@ -822,7 +822,6 @@ public final class Studio extends Activity {
             }
             public void onNothingSelected(AdapterView<?> parent){}
         });
-        key.setHint("API Key");
         Sheet sheet=new Sheet("模型服务与 AI 剪辑");sheet.body.addView(panel);
         LinearLayout actions=row(sheet.body,48);
         button(actions,"保存配置",(day?0xffdeebfa:0xff253754),v->{

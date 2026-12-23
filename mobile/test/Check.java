@@ -90,6 +90,13 @@ public final class Check {
             double[] neutral=m.solve(i,0)[0];require(neutral[0]==0&&neutral[3]==1);
         }
         long[] pts={4000,21000,61000,77500,1200000};
+        Timeline window=new Timeline(.3);
+        window.start=.015;window.end=.25;window.build();
+        require(FrameTimes.inCut(pts,window,.015,1250)==1);
+        require(FrameTimes.inCut(pts,window,.25,1250)==3);
+        long[] regular={0,50000,100000,150000,200000,250000,300000};
+        require(FrameTimes.inCut(regular,window,.249,350)==4);
+        require(FrameTimes.inCut(regular,window,.05,350)==1);
         require(FrameTimes.position(pts,0)==0);
         require(FrameTimes.position(pts,.041)==1.5);
         require(FrameTimes.position(pts,.11)==3);

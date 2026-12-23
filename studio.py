@@ -21,7 +21,8 @@ def photo(bgr):
 
 
 def stamp(seconds):
-    return f"{int(seconds // 60):02}:{seconds % 60:05.2f}"
+    minutes, hundredths = divmod(round(seconds * 100), 6000)
+    return f"{minutes:02}:{hundredths / 100:05.2f}"
 
 
 class Studio:
@@ -188,6 +189,9 @@ class Studio:
             ]
         self.live = None
         self.fullstrip = None
+        self.handle = None
+        self.nodes = []
+        self.curve_lane = None
         self.render_at = 0
         self.media = preview.Preview(self.path, self.n, self.fps, self.W, self.H)
         self.cut = dict(
@@ -463,13 +467,15 @@ class Studio:
             self.was_ready = m.ready
             self.last_buffer = percent
             if m.frames:
+                # The worker can append frames while we build this snapshot.
+                self.strip_count = min(len(m.frames), self.n)
                 self.frames = [
                     cv.resize(
                         cv.imdecode(m.frames[k], 1),
                         (max(6, min(200, round(42 * self.W / self.H))), 42),
                     )
                     for k in np.linspace(
-                        0, len(m.frames) - 1, min(100, len(m.frames))
+                        0, self.strip_count - 1, min(100, self.strip_count)
                     ).astype(int)
                 ]
                 self.fullstrip = None
@@ -524,7 +530,17 @@ class Studio:
         if not self.path or not hasattr(self, "lane"):
             return
         x = self.xat(self.i / self.fps)
-        c.create_line(x, 10, x, 204, fill=FG, width=2, tags="head")
+        if self.curve_lane:
+            c.create_line(x, 10, x, 115, fill=FG, width=2, tags="head")
+            c.create_line(x, 175, x, 200, fill=FG, width=2, tags="head")
+            a, b = self.curve_lane
+            t = self.i / self.fps
+            if self.cut["start"] <= t < self.cut["end"]:
+                cx = np.interp(t, [self.cut["start"], self.cut["end"]], [a, b])
+                c.create_line(cx, 118, cx, 171, fill=DIM, tags="head")
+        else:
+            c.create_line(x, 10, x, 200, fill=FG, width=2, tags="head")
+        c.tag_raise("rate")
         c.create_polygon(
             x - 6, 1, x + 6, 1, x + 6, 10, x, 17, x - 6, 10, fill=FG, tags="head"
         )
@@ -547,6 +563,14 @@ class Studio:
         left = 122
         w = W - left - 17
         self.lane = left, w
+        self.curve_lane = None
+        if self.path and self.cut:
+            d = self.cut
+            a, b = d["start"], d["end"]
+            x1, x2 = self.xat(a), self.xat(b)
+            # Give all five handles their own hit area even on very short trims.
+            if x2 - x1 < 224:
+                self.curve_lane = (left + 24, left + w - 24)
 
         def txt(x, y, s, col=DIM, font="Microsoft YaHei UI", a="w", size=9):
             c.create_text(
@@ -561,7 +585,11 @@ class Studio:
         ]:
             ui.rounded(c, left, y, w, h, 6, ui.INK)
             c.create_image(25, y + h / 2, image=ui.symbol(c, glyph, col, PANEL, 18))
-            txt(43, y + h / 2, title, FG, size=-13)
+            if title == "曲线变速" and self.curve_lane:
+                txt(43, 134, title, FG, size=-13)
+                txt(43, 155, "局部放大", BLUE, size=-11)
+            else:
+                txt(43, y + h / 2, title, FG, size=-13)
         if not self.path or not self.cut:
             for y, title in [
                 (49, "拖动两端调整剪辑范围"),
@@ -571,10 +599,6 @@ class Studio:
             ]:
                 txt(left + w / 2, y, title, ui.DIM, a="center", size=-12)
             return
-        d = self.cut
-        a, b = d["start"], d["end"]
-        x1 = self.xat(a)
-        x2 = self.xat(b)
         for j in range(101):
             x = left + w * j / 100
             c.create_line(
@@ -591,8 +615,9 @@ class Studio:
                     8,
                 )
         if self.frames:
-            if self.fullstrip is None or self.fullstrip.width() != w:
-                n = max(1, round(w / self.frames[0].shape[1]))
+            strip_width = max(1, round(w * self.strip_count / self.n))
+            if self.fullstrip is None or self.fullstrip.width() != strip_width:
+                n = max(1, round(strip_width / self.frames[0].shape[1]))
                 strip = np.hstack(
                     [
                         self.frames[i]
@@ -601,7 +626,7 @@ class Studio:
                         .astype(int)
                     ]
                 )
-                self.fullstrip = photo(cv.resize(strip, (w, 42)))
+                self.fullstrip = photo(cv.resize(strip, (strip_width, 42)))
             c.create_image(left, 28, anchor="nw", image=self.fullstrip)
         for l, r in ((left, x1), (x2, left + w)):
             if r > l + 1:
@@ -616,7 +641,7 @@ class Studio:
         peak = self.media.peaks.get(music or self.path)
         if peak is not None and len(peak):
             xs = np.arange(x1, x2, 2)
-            st = np.linspace(a, b, len(xs))
+            st = a + (xs - x1) * (b - a) / max(1e-9, x2 - x1)
             tt = np.interp(st, self.src, self.dst) if music else st
             ids = (tt * 100).astype(int)
             if music == rhythm.DEMO:
@@ -636,11 +661,17 @@ class Studio:
             if t > self.dst[-1]:
                 break
             x = self.xat(np.interp(t, self.dst, self.src))
-            c.create_line(x, 77, x, 169, fill="#606065", dash=(3, 3))
+            c.create_line(
+                x, 77, x, 114 if self.curve_lane else 169, fill="#606065", dash=(3, 3)
+            )
             c.create_polygon(x - 3, 77, x + 3, 77, x, 83, fill=FG)
         hx = self.xat(d.get("hero", (a + b) / 2))
-        c.create_line(hx, 73, hx, 172, fill="#ffbe62", width=2)
+        c.create_line(
+            hx, 73, hx, 114 if self.curve_lane else 172, fill="#ffbe62", width=2
+        )
         c.create_polygon(hx, 77, hx + 6, 84, hx, 91, hx - 6, 84, fill="#ffbe62")
+        if self.curve_lane:
+            x1, x2 = self.curve_lane
         t = np.linspace(0, 1, 180)
 
         def y(v):
@@ -659,14 +690,24 @@ class Studio:
             h = y(v)
             self.nodes.append((x, h))
             c.create_oval(x - 5, h - 5, x + 5, h + 5, outline=BLUE, fill=FG, width=1.5)
-            txt(
-                x + 10 if i != 4 else x - 10,
-                h - 9 if h > 140 else h + 10,
-                f"{v:.2f}×",
-                FG,
-                "Consolas",
-                "w" if i != 4 else "e",
-                8,
+            label_x = max(left + 20, min(x, left + w - 20))
+            label_y = h - 14 if h > 144 else h + 14
+            c.create_rectangle(
+                label_x - 18,
+                label_y - 7,
+                label_x + 18,
+                label_y + 7,
+                fill=ui.INK,
+                outline="",
+                tags="rate",
+            )
+            c.create_text(
+                label_x,
+                label_y,
+                text=f"{v:.2f}×",
+                font=("Consolas", -12),
+                fill=BLUE if self.handle == i else FG,
+                tags="rate",
             )
         if self.rows is not None and len(self.rows) > 1:
             ids = np.linspace(0, len(self.rows) - 1, min(w, len(self.rows))).astype(int)
@@ -700,27 +741,44 @@ class Studio:
     def down(self, ev):
         if not self.path or self.busy:
             return
+        if not getattr(self, "nodes", None) or self.timeline.winfo_width() < 240:
+            return
+        handle = "seek"
+        self.grab_dx = 0
+        if 118 <= ev.y <= 172:
+            handle = min(range(5), key=lambda i: abs(self.nodes[i][0] - ev.x))
+            x, y = self.nodes[handle]
+            if abs(ev.x - x) > 12 or abs(ev.y - y) > 12:
+                return
+            self.grab_y = ev.y
+            self.grab_rate = self.cut["speeds"][handle]
+        elif 75 <= ev.y <= 114:
+            handle = "hero"
+        elif 24 <= ev.y <= 74:
+            edge = min(
+                ("start", "end"), key=lambda k: abs(self.xat(self.cut[k]) - ev.x)
+            )
+            delta = ev.x - self.xat(self.cut[edge])
+            if abs(delta) <= 8:
+                handle = edge
+                self.grab_dx = delta
         self.resume = self.playing
         self.stop()
-        self.handle = "seek"
-        if 118 <= ev.y <= 172:
-            self.handle = min(range(5), key=lambda i: abs(self.nodes[i][0] - ev.x))
-        elif 75 <= ev.y <= 114:
-            self.handle = "hero"
-        elif 24 <= ev.y <= 74:
-            for k in ("start", "end"):
-                if abs(self.xat(self.cut[k]) - ev.x) <= 8:
-                    self.handle = k
-        self.scrub(ev)
+        self.handle = handle
+        if handle not in ("start", "end"):
+            self.scrub(ev)
 
     def scrub(self, ev):
         if self.handle is None:
             return
         d = self.cut
-        t = self.sec(ev.x)
+        t = self.sec(ev.x - self.grab_dx)
         if isinstance(self.handle, int):
-            d["speeds"][self.handle] = round(
-                float(np.clip(0.5 + (165 - ev.y) / 26, 0.5, 2)), 2
+            dy = self.grab_y - ev.y
+            d["speeds"][self.handle] = (
+                round(float(np.clip(self.grab_rate + dy / 26, 0.5, 2)), 2)
+                if dy
+                else self.grab_rate
             )
             t = d["start"] + (d["end"] - d["start"]) * self.handle / 4
             self.note("拖动速度节点 · 右键恢复常速")
@@ -728,9 +786,11 @@ class Studio:
             d["hero"] = float(np.clip(t, d["start"] + 0.0001, d["end"] - 0.0001))
             self.note("橙色高光 · 点击「一键卡点」对齐最近鼓点")
         elif self.handle == "start":
-            d["start"] = min(d["end"] - 1 / self.fps, t)
+            t = round(t * self.fps) / self.fps
+            d["start"] = max(0, min(d["end"] - 1 / self.fps, t))
         elif self.handle == "end":
-            d["end"] = max(d["start"] + 1 / self.fps, t)
+            t = round(t * self.fps) / self.fps
+            d["end"] = min(self.n / self.fps, max(d["start"] + 1 / self.fps, t))
         if self.handle == "seek" and (t < d["start"] or t >= d["end"]):
             self.goto(round(t * self.fps))
             return
@@ -752,7 +812,10 @@ class Studio:
             self.drawtime()
             self.seek_in()
             self.refresh_library()
+        rate_changed = isinstance(self.handle, int)
         self.handle = None
+        if rate_changed:
+            self.drawtime()
         if self.resume:
             self.request(True)
 

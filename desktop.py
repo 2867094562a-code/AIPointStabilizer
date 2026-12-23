@@ -793,6 +793,8 @@ def target_status(app, panel):
     rule(panel, 6)
     header = row(panel, 36)
     text(header, "当前目标", size=15, bold=True)
+    app.track_crop = text(header, "", GREEN, 12)
+    app.track_crop.pack_configure(padx=(12, 0))
     action(header, "清空", app.clear, 44, "right", kind="link")
     viewport = tk.Canvas(panel, bg=PANEL, highlightthickness=0, bd=0, height=1)
     viewport.pack(fill="both", expand=True)
@@ -1043,7 +1045,7 @@ def monitor(app, parent):
     controls = tk.Frame(play, bg=INK)
     controls.place(relx=0.5, rely=0.5, anchor="center")
     for icon, fn, tip in [
-        ("first", lambda: app.goto(0), "首帧"),
+        ("first", app.seek_in, "回到入点"),
         ("prev", lambda: app.step(-1), "上一帧"),
         ("play", app.toggle, "播放或暂停  ·  空格"),
         ("next", lambda: app.step(1), "下一帧"),

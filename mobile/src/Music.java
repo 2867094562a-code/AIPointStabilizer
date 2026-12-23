@@ -68,13 +68,16 @@ final class Music {
         int n=(int)Math.round(t.count()*RATE/60.);
         short[] result=new short[n];
         double delta=offset;
+        int first=(int)Math.ceil(t.start*RATE-1e-7);
+        int last=Math.min(pcm.length,(int)Math.ceil(t.end*RATE-1e-7))-1;
         for(int i=0;i<n;i++){
             double time=(double)i/RATE;
             double pos=(original?t.source(time):time+delta)*RATE;
-            if(pos<0||pos>=pcm.length-1)continue;
-            int j=(int)pos;
+            if(pos<0||pos>=pcm.length||original&&(pos>=t.end*RATE||last<first))continue;
+            if(original)pos=Math.max(first,Math.min(last,pos));
+            int j=(int)pos,next=Math.min(j+1,original?last:pcm.length-1);
             double fade=Math.min(1,Math.min(i,n-1-i)/310.);
-            result[i]=(short)(fade*(pcm[j]+(pcm[j+1]-pcm[j])*(pos-j)));
+            result[i]=(short)(fade*(pcm[j]+(pcm[next]-pcm[j])*(pos-j)));
         }
         return result;
     }

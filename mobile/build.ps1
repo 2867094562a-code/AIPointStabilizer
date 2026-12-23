@@ -7,6 +7,9 @@ $dest = Join-Path $PSScriptRoot 'build'
 $sign = Join-Path $PSScriptRoot '..\scratch\test-sign'
 $gen = Join-Path $dest ([guid]::NewGuid().ToString())
 $classes = Join-Path $gen 'classes'
+# Only clean up the fresh staging directory created for this invocation.
+if (Test-Path -LiteralPath $gen) { throw 'Build directory already exists.' }
+try {
 New-Item -ItemType Directory -Force $dest,$sign,$gen,$classes | Out-Null
 if (!$env:JAVA_HOME){ $env:JAVA_HOME = Split-Path (Split-Path (Get-Command javac).Source) }
 $bin = Join-Path $env:JAVA_HOME 'bin'
@@ -42,9 +45,24 @@ try {
         [IO.File]::WriteAllText($secret,[guid]::NewGuid().ToString('N'))
         Invoke-AndroidBuild "$bin\keytool.exe" @('-genkeypair','-alias','test','-keystore',$ks,'-keyalg','RSA','-keysize','2048','-validity','3650','-dname','CN=AI Point Test','-storepass:file',$secret)
     }
-    $apk = Join-Path $dest 'AI-Point-0.10.1-test.apk'
+    $apk = Join-Path $dest 'AI-Point-0.10.2-test.apk'
     $signer = "$bt\lib\apksigner.jar"
     Invoke-AndroidBuild "$bin\java.exe" @('-jar',$signer,'sign','--ks',$ks,'--ks-pass',"file:$secret",'--out',$apk,'aligned.apk')
     Invoke-AndroidBuild "$bin\java.exe" @('-jar',$signer,'verify','--verbose',$apk)
     Write-Output $apk
 } finally { Pop-Location }
+} finally {
+    if (Test-Path -LiteralPath $gen) {
+        $root = (Resolve-Path -LiteralPath $dest).Path
+        $stage = (Resolve-Path -LiteralPath $gen).Path
+        if ($stage -ne [IO.Path]::GetFullPath($gen) -or
+            (Split-Path -LiteralPath $stage) -ne $root -or
+            (Split-Path $stage -Leaf) -notmatch '^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$' -or
+            (Get-Item -LiteralPath $root).LinkType -or
+            (Get-Item -LiteralPath $stage).LinkType -or
+            (Get-ChildItem -LiteralPath $stage -Recurse -Force -Attributes ReparsePoint)) {
+            throw 'Unexpected build staging path, leaving it intact.'
+        }
+        Remove-Item -LiteralPath $stage -Recurse
+    }
+}

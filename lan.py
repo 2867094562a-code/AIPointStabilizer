@@ -204,7 +204,7 @@ def rpc(jobs, url, ip, body):
         result["result"] = dict(
             protocolVersion=version if version in VERSIONS else VERSIONS[0],
             capabilities={"tools": {"listChanged": False}},
-            serverInfo={"name": "ai-point-lan", "version": "0.10.1"},
+            serverInfo={"name": "ai-point-lan", "version": "0.10.2"},
             instructions="Use a video id from the web page or video_upload. Never pass server paths. Poll video_status until ready, then video_stabilize and poll until done.",
         )
     elif method == "ping":

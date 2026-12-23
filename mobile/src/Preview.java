@@ -129,7 +129,12 @@ final class Preview extends View {
     @Override protected void onDraw(Canvas c){
         bounds.set(0,0,getWidth(),getHeight());
         if(clip==null){if(poster!=null)c.drawBitmap(poster,null,bounds,paint);return;}
-        double pos=FrameTimes.position(clip.pts,FrameTimes.videoTime(clip.pts,s.position,clip.ms));
+        Timeline cut=s.timeline;
+        // The filmstrip still allows deliberate scrubbing outside a trim to extend it.
+        boolean kept=cut!=null&&s.position>=cut.start&&s.position<=cut.end;
+        double pos=kept?FrameTimes.inCut(clip.pts,cut,s.position,clip.ms)
+                       :FrameTimes.position(clip.pts,s.position);
+        if(pos<0){c.drawColor(Color.BLACK);return;}
         int i=(int)pos;
         double frac=pos-i;
         if(!s.neural.isChecked()||s.raw||!s.playing||frac<.06||frac>.94){

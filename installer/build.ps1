@@ -17,7 +17,7 @@ try {
         '/r:System.Windows.Forms.dll','/r:System.Xaml.dll','/r:System.IO.Compression.dll',"/resource:$manifest,manifest")
     & $compiler @flags "/out:$cache\Uninstall.exe" '/define:REMOVE' '/resource:installer\Cleanup.ps1,cleanup' installer\Setup.cs
     if($LASTEXITCODE){throw 'Uninstaller compile failed'}
-    $path='dist\AI-Point-Setup-0.10.1-x64.exe'
+    $path='dist\AI-Point-Setup-0.10.2-x64.exe'
     & $compiler @flags "/out:$path" "/resource:$cache\Uninstall.exe,uninstaller" '/resource:mark.png,logo' '/resource:installer\Setup.xaml,layout' '/resource:dist\AIPointStabilizer-win64.zip,app' installer\Setup.cs
     if($LASTEXITCODE){throw 'Installer compile failed'}
     Get-FileHash $path -Algorithm SHA256

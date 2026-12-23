@@ -36,9 +36,8 @@ def start_sound(path):
 
 def audio_proxy(path, seconds, folder):
     if path == rhythm.DEMO:
-        raw = folder / "loop.raw"
-        rhythm.compose(raw, 60 * 8)
-        return np.fromfile(raw, dtype="<f4").reshape(-1, 2)[::3].mean(1)
+        # This worker may outlive the preview folder on quick project switches.
+        return np.concatenate([b[::3].mean(1) for b in rhythm.blocks(60 * 8)])
     if not path:
         return np.empty(0)
     cmd = [
@@ -79,7 +78,13 @@ def wave_peaks(samples):
 def pcm_window(samples, music, dst, src, offset, seconds, rate=16000):
     t = offset + np.arange(int(seconds * rate)) / rate
     pos = np.rint((t if music else np.interp(t, dst, src)) * rate).astype(np.int64)
-    if music == rhythm.DEMO:
+    if not music:
+        first = int(np.ceil(src[0] * rate - 1e-7))
+        last = int(np.ceil(src[-1] * rate - 1e-7)) - 1
+        if last < first:
+            return np.zeros(len(pos), dtype="<i2")
+        np.clip(pos, first, last, out=pos)
+    elif music == rhythm.DEMO:
         pos %= len(samples)
     y = samples[np.minimum(pos, len(samples) - 1)].copy()
     y[pos >= len(samples)] = 0
@@ -303,6 +308,9 @@ class Preview:
                                 del cache[next(iter(cache))]
                         return cache[i]
 
+                    lo, hi = engine.interval(
+                        {"start": src[0], "end": src[-1]}, self.n, self.fps
+                    )
                     normal = np.allclose(dst, src - src[0])
                     end = max(1, round(dst[-1] * 60))
                     frame = min(end - 1, int(offset * 60 + 0.0001))
@@ -314,18 +322,19 @@ class Preview:
                             due = int((offset + time.perf_counter() - self.t0) * 60)
                             frame = max(frame, min(end - 1, due))
                         pos = min(
-                            self.n - 1, np.interp(frame / 60, dst, src) * self.fps
+                            hi - 1, max(lo, np.interp(frame / 60, dst, src) * self.fps)
                         )
                         i = int(pos)
                         u = pos - i
                         raw, a = get(i)
+                        nearest = i + int(u >= 0.5)
                         mix = retime.should_mix(u, self.fps, method, normal)
-                        if mix and i + 1 < self.n:
+                        if mix and i + 1 < hi:
                             raw2, b = get(i + 1)
                             a = opt.mix(a, b, u, i)
-                            if u > 0.5:
+                            if nearest != i:
                                 raw = raw2
-                        elif u > 0.5 and i + 1 < self.n:
+                        elif nearest != i:
                             raw, a = get(i + 1)
                         if seq != self.generation:
                             break
@@ -338,7 +347,7 @@ class Preview:
                                 else method
                             )
                         )
-                        pending.append((seq, frame, round(pos), raw, a, af))
+                        pending.append((seq, frame, nearest, raw, a, af))
                         self.generated += 1
                         frame += 1
                         if not playing or frame >= end or len(pending) >= 8:

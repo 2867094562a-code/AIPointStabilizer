@@ -96,47 +96,44 @@ def align(start, end, hero, speeds, beats):
     return np.round(v, 5).tolist(), timing(v), goal
 
 
-def compose(path, frames):
+def blocks(frames):
     # Original stereo backing track. Synthesize in blocks to avoid buffering long clips.
     rate = 48000
     rng = np.random.default_rng(38)
+    for k in range(0, frames * 800, rate):
+        t = np.arange(k, min(frames * 800, k + rate)) / rate
+        n = (t * 2).astype(int)
+        b = t % 0.5
+        freq = np.array([55, 65.4064, 73.416, 48.999])[n // 4 % 4]
+        kick = (
+            0.55
+            * np.sin(2 * np.pi * (53 * b + 2.1 * (1 - np.exp(-b * 43))))
+            * np.exp(-16 * b)
+        )
+        noise = rng.standard_normal(len(t))
+        noise = np.diff(noise, prepend=0)
+        hat = 0.047 * noise * np.exp(-68 * (t % 0.25)) * (0.55 + (t % 0.5 >= 0.25))
+        clap = 0.085 * noise * np.exp(-29 * b) * (n % 2 == 1)
+        bass = (
+            0.18 * np.sin(2 * np.pi * freq * b) * np.exp(-6 * b) * np.minimum(1, 50 * b)
+        )
+        bell = np.zeros_like(t)
+        for ratio in [4, 6, 9, 12]:
+            bell += (
+                0.042
+                * np.sin(2 * np.pi * freq * ratio * b)
+                * np.exp(-8 * b)
+                * np.minimum(1, 200 * b)
+            )
+        mix = (
+            (kick + hat + clap + bass + bell)
+            * np.minimum(1, (0.5 - b) * 75)
+            * np.minimum(1, 12 * (frames / 60 - t))
+        )
+        yield np.stack([mix, mix - 0.38 * bell], axis=1).clip(-0.98, 0.98).astype("<f4")
+
+
+def compose(path, frames):
     with open(path, "wb") as f:
-        for k in range(0, frames * 800, rate):
-            t = np.arange(k, min(frames * 800, k + rate)) / rate
-            n = (t * 2).astype(int)
-            b = t % 0.5
-            freq = np.array([55, 65.4064, 73.416, 48.999])[n // 4 % 4]
-            kick = (
-                0.55
-                * np.sin(2 * np.pi * (53 * b + 2.1 * (1 - np.exp(-b * 43))))
-                * np.exp(-16 * b)
-            )
-            noise = rng.standard_normal(len(t))
-            noise = np.diff(noise, prepend=0)
-            hat = 0.047 * noise * np.exp(-68 * (t % 0.25)) * (0.55 + (t % 0.5 >= 0.25))
-            clap = 0.085 * noise * np.exp(-29 * b) * (n % 2 == 1)
-            bass = (
-                0.18
-                * np.sin(2 * np.pi * freq * b)
-                * np.exp(-6 * b)
-                * np.minimum(1, 50 * b)
-            )
-            bell = np.zeros_like(t)
-            for ratio in [4, 6, 9, 12]:
-                bell += (
-                    0.042
-                    * np.sin(2 * np.pi * freq * ratio * b)
-                    * np.exp(-8 * b)
-                    * np.minimum(1, 200 * b)
-                )
-            mix = (
-                (kick + hat + clap + bass + bell)
-                * np.minimum(1, (0.5 - b) * 75)
-                * np.minimum(1, 12 * (frames / 60 - t))
-            )
-            f.write(
-                np.stack([mix, mix - 0.38 * bell], axis=1)
-                .clip(-0.98, 0.98)
-                .astype("<f4")
-                .tobytes()
-            )
+        for block in blocks(frames):
+            f.write(block.tobytes())

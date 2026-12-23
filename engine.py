@@ -496,6 +496,13 @@ def transforms(
     return np.concatenate([L, (half + offset - L @ half)[:, :, None]], axis=2), 1.0
 
 
+def trail_points(points, transforms):
+    """Project each history sample with that frame's own stabilization."""
+    if transforms is None:
+        return points
+    return np.einsum("nij,nj->ni", transforms[:, :, :2], points) + transforms[:, :, 2]
+
+
 def matrix(m, size, W, H):
     ratio = np.array([W, H]) / size
     return m * ratio[:, None] / np.r_[ratio, 1]

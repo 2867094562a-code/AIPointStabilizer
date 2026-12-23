@@ -157,7 +157,10 @@ def render(
         raise ValueError("出点超过片尾")
     method = method or ("RIFE" if neural_mode else "光流")
     neural_mode = method == "RIFE"
-    times = mapping(start, end, speeds)
+    lo, hi = e.interval({"start": start, "end": end}, n, fps)
+    # Clamp both neighbors, including the last fractional frame of a slow cut.
+    positions = np.clip(mapping(start, end, speeds) * fps, lo, hi - 1)
+    normal = all(x == 1 for x in speeds)
     factor = min(1, limit / max(W, H)) if limit else 1
     w, h = [max(2, round(x * factor / 2) * 2) for x in (W, H)]
     cap = cv.VideoCapture(src)
@@ -204,33 +207,32 @@ def render(
                 ok, f = cap.read()
                 if not ok:
                     raise ValueError("视频解码中断")
-                if factor < 1:
+                if (W, H) != (w, h):
                     f = cv.resize(f, (w, h), interpolation=cv.INTER_AREA)
                 return e.warp(f, ms[min(i, len(ms) - 1)], size)
 
-            idx = int(start * fps)
+            idx = lo
             cap.set(1, idx)
             a = read(idx)
-            b = read(idx + 1) if idx + 1 < n else a
+            b = read(idx + 1) if idx + 1 < hi else a
             with tempfile.TemporaryFile() as log:
                 p = subprocess.Popen(
                     cmd, stdin=subprocess.PIPE, stderr=log, creationflags=FLAGS
                 )
                 try:
-                    for j, sec in enumerate(times):
-                        at = min(n - 1, sec * fps)
+                    for j, at in enumerate(positions):
                         while idx < int(at):
                             idx += 1
                             a = b
-                            b = read(idx + 1) if idx + 1 < n else a
+                            b = read(idx + 1) if idx + 1 < hi else a
                         u = at - idx
-                        if should_mix(u, fps, method, all(x == 1 for x in speeds)):
+                        if should_mix(u, fps, method, normal):
                             f = flow.mix(a, b, u, idx)
                             count += 1
                         else:
                             f = a if u < 0.5 else b
                         p.stdin.write(f.tobytes())
-                        progress(0.96 * (j + 1) / len(times))
+                        progress(0.96 * (j + 1) / len(positions))
                     p.stdin.close()
                     if p.wait():
                         raise BrokenPipeError()
@@ -271,7 +273,7 @@ def render(
                 ).strip()
             )
             snd = (
-                audio(src, folder, start, end, speeds, len(times))
+                audio(src, folder, start, end, speeds, len(positions))
                 if has_audio
                 else None
             )
@@ -280,7 +282,7 @@ def render(
 
                 snd = folder / "beat.raw"
                 if music == rhythm.DEMO:
-                    rhythm.compose(snd, len(times))
+                    rhythm.compose(snd, len(positions))
                 else:
                     run(
                         [
@@ -290,7 +292,7 @@ def render(
                             "-af",
                             "apad",
                             "-t",
-                            str(len(times) / 60),
+                            str(len(positions) / 60),
                             "-ar",
                             "48000",
                             "-ac",
@@ -330,4 +332,4 @@ def render(
         if neural_flow:
             neural_flow.close()
         cap.release()
-    return len(times), count
+    return len(positions), count

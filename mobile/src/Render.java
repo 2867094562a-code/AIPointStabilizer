@@ -66,7 +66,6 @@ final class Render {
         try{
             reader.setDataSource(c,src);
             long[] pts=FrameTimes.read(c,src);
-            int total=pts.length;
             mux=new MediaMuxer(file.getPath(),MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4);
             int aid=track!=null?mux.addTrack(track.format):-1;
             MediaFormat fmt=MediaFormat.createVideoFormat("video/avc",w,h);
@@ -88,8 +87,9 @@ final class Render {
                             long t=i*1000000L/60;
                             if(i==count)enc.queueInputBuffer(in,0,0,t,MediaCodec.BUFFER_FLAG_END_OF_STREAM);
                             else{
-                                double pos=FrameTimes.position(pts,FrameTimes.videoTime(pts,timeline.source(i/60.),duration));
-                                int a=(int)pos,b=Math.min(a+1,total-1);
+                                double pos=FrameTimes.inCut(pts,timeline,timeline.source(i/60.),duration);
+                                if(pos<0)throw new IOException("片段内没有可用画面");
+                                int a=(int)pos,b=(int)Math.ceil(pos);
                                 Bitmap before=pair.at(a),after=a==b?pair.images[1-a%2]:pair.at(b);
                                 flow.write(enc.getInputImage(in),before,after,(float)(pos-a));
                                 enc.queueInputBuffer(in,0,w*h*3/2,t,0);

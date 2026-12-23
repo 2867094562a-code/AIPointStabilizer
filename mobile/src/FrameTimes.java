@@ -41,6 +41,17 @@ final class FrameTimes {
         double u=Math.max(0,Math.min(1,1+(seconds-end)/Math.min(1,end)));
         return seconds-extra*u*u*(3-2*u);
     }
+    // Use presentation timestamps, including for variable-rate or subsampled previews.
+    static int lowerBound(long[] pts,double seconds){
+        int i=Arrays.binarySearch(pts,Math.round(seconds*1e6));
+        return i<0?-i-1:i;
+    }
+    static double inCut(long[] pts,Timeline t,double seconds,int ms){
+        int first=lowerBound(pts,t.start),last=lowerBound(pts,t.end)-1;
+        if(first>last)return -1;
+        double at=position(pts,videoTime(pts,seconds,ms));
+        return Math.max(first,Math.min(last,at));
+    }
     static double position(long[] pts,double seconds){
         long us=Math.round(seconds*1e6);
         if(us<=pts[0])return 0;
