@@ -14,12 +14,12 @@ using System.Windows.Controls;
 using System.Windows.Markup;
 using System.Windows.Media.Imaging;
 #endif
-[assembly:AssemblyVersion("0.10.0.0")]
+[assembly:AssemblyVersion("0.10.1.0")]
 [assembly:AssemblyProduct("AI Point Stabilizer")]
-[assembly:AssemblyTitle("AI Point Stabilizer 0.10.0")]
+[assembly:AssemblyTitle("AI Point Stabilizer 0.10.1")]
 static class Package {
-    const string Product="AI Point Stabilizer", Version="0.10.0", Exe="AIPointStabilizer.exe", Remove="Uninstall.exe";
-    const string Key=@"Software\Microsoft\Windows\CurrentVersion\Uninstall\AIPointStabilizer-0.10.0";
+    const string Product="AI Point Stabilizer", Version="0.10.1", Exe="AIPointStabilizer.exe", Remove="Uninstall.exe";
+    const string Key=@"Software\Microsoft\Windows\CurrentVersion\Uninstall\AIPointStabilizer-0.10.1";
     static readonly Assembly Current=Assembly.GetExecutingAssembly();
     static Stream Read(string name){return Current.GetManifestResourceStream(name);}
     static string Checksum(string path){
@@ -58,6 +58,25 @@ static class Package {
         }
     }
 #if REMOVE
+    // The running uninstaller is locked by Windows. Hand off only its own
+    // verified temporary copy. No directory, command, or wildcard from the user.
+    static void Cleanup(Process helper,string file,string hash){
+        var info=new ProcessStartInfo(
+            Path.Combine(Environment.SystemDirectory,@"WindowsPowerShell\v1.0\powershell.exe"),
+            "-NoLogo -NoProfile -NonInteractive -Command -"){
+                WorkingDirectory=Path.GetTempPath(),UseShellExecute=false,CreateNoWindow=true,
+                WindowStyle=ProcessWindowStyle.Hidden,RedirectStandardInput=true
+            };
+        info.EnvironmentVariables["AI_POINT_HELPER_PID"]=helper.Id.ToString();
+        info.EnvironmentVariables["AI_POINT_HELPER_NAME"]=Path.GetFileName(file);
+        info.EnvironmentVariables["AI_POINT_HELPER_HASH"]=hash;
+        using(var cleanup=Process.Start(info))
+        using(var writer=cleanup.StandardInput)
+        using(var reader=new StreamReader(Read("cleanup"))){
+            writer.WriteLine(reader.ReadToEnd());
+            writer.WriteLine();
+        }
+    }
     static int Run(string[] args){
         string root=Location();
         if(string.IsNullOrWhiteSpace(root)||root!=Path.GetFullPath(root)||Path.GetFileName(root).Length==0)return 2;
@@ -65,10 +84,18 @@ static class Package {
         if(!File.Exists(self)||Checksum(self)!=Checksum(Current.Location))return 3;
         bool quiet=args.Contains("--quiet");
         if(String.Equals(self,Current.Location,StringComparison.OrdinalIgnoreCase)){
-            if(!quiet&&MessageBox.Show("卸载 AI Point Stabilizer 0.10.0？\n项目、素材、模型和用户配置会保留。",Product,MessageBoxButton.YesNo)!=MessageBoxResult.Yes)return 0;
+            if(!quiet&&MessageBox.Show("卸载 AI Point Stabilizer 0.10.1？\n项目、素材、模型和用户配置会保留。",Product,MessageBoxButton.YesNo)!=MessageBoxResult.Yes)return 0;
             string helper=Path.Combine(Path.GetTempPath(),"AI-Point-"+Guid.NewGuid().ToString("N")+".exe");
             File.Copy(self,helper);
-            Process.Start(new ProcessStartInfo(helper,quiet?"--quiet":""){WorkingDirectory=Path.GetTempPath(),UseShellExecute=false});
+            string hash=Checksum(self);
+            Process process;
+            try{
+                process=Process.Start(new ProcessStartInfo(helper,quiet?"--quiet":""){WorkingDirectory=Path.GetTempPath(),UseShellExecute=false});
+            }catch{
+                if(File.Exists(helper)&&Checksum(helper)==hash)File.Delete(helper);
+                throw;
+            }
+            using(process)Cleanup(process,helper,hash);
             return 0;
         }
         if(!Path.GetFileName(Current.Location).StartsWith("AI-Point-"))return 4;
@@ -97,7 +124,7 @@ static class Package {
             for(string p=Path.GetDirectoryName(path);p!=root;p=Path.GetDirectoryName(p))folders.Add(p);
         folders.Add(root);
         foreach(var p in folders.OrderByDescending(a=>a.Length))try{Directory.Delete(p,false);}catch(IOException){}
-        if(!quiet)MessageBox.Show("已卸载 AI Point Stabilizer 0.10.0。",Product);
+        if(!quiet)MessageBox.Show("已卸载 AI Point Stabilizer 0.10.1。",Product);
         return 0;
     }
 #else
@@ -172,7 +199,7 @@ static class Package {
         var folder=Get<TextBox>("Folder");folder.Text=DefaultDir;
         folder.TextChanged+=(o,e)=>folder.ToolTip=folder.Text;
         folder.ToolTip=folder.Text;
-        if(args.Contains("--preview"))folder.Text=@"E:\Apps\AIPointStabilizer-0.10.0";
+        if(args.Contains("--preview"))folder.Text=@"E:\Apps\AIPointStabilizer-0.10.1";
         var next=Get<Button>("Next");var cancel=Get<Button>("Cancel");var browse=Get<Button>("Browse");
         var check=Get<CheckBox>("Shortcut");var bar=Get<ProgressBar>("Bar");
         var state=Get<TextBlock>("State");
@@ -217,6 +244,17 @@ static class Package {
                 var png=new PngBitmapEncoder();png.Frames.Add(BitmapFrame.Create(bmp));
                 using(var f=File.Create(args[1]))png.Save(f);
                 window.Dispatcher.BeginInvoke(new Action(()=>window.Close()));
+            };
+        }
+        else if(SystemParameters.ClientAreaAnimation){
+            window.Loaded+=(s,e)=>{
+                var content=(FrameworkElement)window.Content;
+                var fade=new System.Windows.Media.Animation.DoubleAnimation(.35,1,TimeSpan.FromMilliseconds(160)){
+                    EasingFunction=new System.Windows.Media.Animation.CubicEase{
+                        EasingMode=System.Windows.Media.Animation.EasingMode.EaseOut
+                    }
+                };
+                content.BeginAnimation(UIElement.OpacityProperty,fade);
             };
         }
         window.ShowDialog();return 0;

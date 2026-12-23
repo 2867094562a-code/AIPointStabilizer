@@ -2,8 +2,6 @@ import multiprocessing
 
 if __name__ == "__main__":
     multiprocessing.freeze_support()
-import vision, rhythm
-import retime, mimo
 import json
 import os
 import queue
@@ -16,11 +14,15 @@ from tkinter import filedialog as fd
 from tkinter import messagebox as mb
 from tkinter import ttk
 
-import engine as e
-from engine import cv, np
-import vault
 import batch
-from providers import LIMITS, SERVICES, suggest, complete, validate
+import engine as e
+import mimo
+import retime
+import rhythm
+import vault
+import vision
+from engine import cv, np
+from providers import LIMITS, SERVICES, complete, suggest, validate
 
 BG = "#131519"
 PANEL = "#1d2026"
@@ -69,11 +71,9 @@ def btn(p, s, fn, side="left", bg=GRAY, **kw):
     return b
 
 
-from studio import Studio
 import desktop as ui
-
-
 from presets import PROFILES
+from studio import Studio
 
 
 class App(Studio):
@@ -81,7 +81,7 @@ class App(Studio):
         self.r = r
         self.retiring = []
         self.lan_host = self.lan_window = None
-        r.title("AI Point Stabilizer  ·  Windows 0.10")
+        r.title("AI Point Stabilizer  ·  Windows 0.10.1")
         r.configure(bg=ui.BG)
         r.minsize(1080, 655)
         r.geometry(
@@ -131,7 +131,12 @@ class App(Studio):
                 [
                     ("导入视频", self.load),
                     ("打开项目", self.open_project),
-                    ("保存项目", self.save),
+                    ("保存当前素材", self.save),
+                    ("保存整批工程", lambda: batch.save_project(self)),
+                    (
+                        "仅剪辑导出（无防抖）",
+                        lambda: self.export_timeline(edit_only=True),
+                    ),
                     ("批量分析", self.batch),
                     ("原速稳定导出", self.render),
                 ],
@@ -181,6 +186,7 @@ class App(Studio):
         r.protocol("WM_DELETE_WINDOW", self.close)
         self.last_error = ""
         r.report_callback_exception = self.ui_error
+        self.quality.trace_add("write", self.proxy_changed)
         self.poll()
 
     def ui_error(self, kind, value, tb):
@@ -345,7 +351,7 @@ class App(Studio):
             return
         product = name in ("商品环绕", "盒装防抖")
         if product != (self.mode == 4):
-            if self.choose(4 if product else 0) is False:
+            if self.choose(4 if product else (3 if self.box else 0)) is False:
                 return
         self.profile.set(name)
         for k, v in zip(
@@ -357,7 +363,7 @@ class App(Studio):
                 self.labels[k].config(text=f"{v}%")
         if self.rows is not None:
             self.update()
-        elif product:
+        elif product and not self.box:
             self.note("在任意帧框选商品主体。玻璃瓶可框整瓶或清晰瓶盖。")
         else:
             self.note("已应用 " + name + "  ·  点击开始分析")
@@ -370,10 +376,16 @@ class App(Studio):
             self.show(0)
             self.note("已保留目标，可在当前帧重新选取")
             return
-        if self.rows is not None and not mb.askyesno(
-            "切换跟踪", "切换会重置当前轨迹和手动修正，继续吗？", parent=self.r
-        ):
-            return False
+        reuse = bool(self.box) and self.mode in (3, 4) and i in (3, 4)
+        discard = not reuse and (self.box or self.points)
+        if self.rows is not None or discard:
+            msg = (
+                "将保留选框和参考帧，重置轨迹和手动修正。"
+                if reuse
+                else "切换会清除当前目标、轨迹和修正。"
+            )
+            if not mb.askyesno("切换跟踪", msg + "继续吗？", parent=self.r):
+                return False
         self.mode = i
         self.profile.set("商品环绕" if i == 4 else "自定义")
         for j, b in enumerate(self.modes):
@@ -394,7 +406,12 @@ class App(Studio):
                 if k in self.labels:
                     self.labels[k].config(text=f"{v}%")
             self.note("框住商品或稳定的彩色标志，例如瓶盖。构图会自动平衡左右裁切。")
-        self.clear()
+        if reuse:
+            self.drag = None
+            self.invalidate()
+            self.note("已保留选框和参考帧，请重新分析")
+        else:
+            self.clear()
 
     def clear(self):
         if self.busy:
@@ -450,6 +467,7 @@ class App(Studio):
         )
         self.draw()
         self.drawtime()
+        self.refresh_library()
 
     def show(self, i):
         self.view = i
@@ -460,6 +478,11 @@ class App(Studio):
     def xy(self, event):
         x, y, w, h = self.bounds
         return np.clip([(event.x - x) / w, (event.y - y) / h], 0, 0.9999).tolist()
+
+    def active_span(self):
+        lo, hi = e.interval(self.cut, self.n, self.fps)
+        start, end = self.span or (0, len(self.rows))
+        return max(lo, start), min(hi, end, len(self.rows))
 
     def correct(self, event):
         if (
@@ -472,7 +495,15 @@ class App(Studio):
             self.note("分析后在原始视图 Shift+点击修正主体中心（参考帧除外）")
             return
         self.stop()
-        self.keys[min(self.i, len(self.rows) - 1)] = self.xy(event)
+        x, y, w, h = self.bounds
+        if not (x <= event.x < x + w and y <= event.y < y + h):
+            self.note("请点击视频画面内的主体")
+            return
+        lo, hi = self.active_span()
+        if not (lo <= self.i < hi and lo <= self.anchor < hi):
+            self.note("请在已分析的保留段内修正，并保留参考帧")
+            return
+        self.keys[self.i] = self.xy(event)
         self.update()
         self.drawtime()
         self.note("已修正当前位置，右键删除当前修正")
@@ -514,8 +545,11 @@ class App(Studio):
         if self.rows is None:
             self.note("分析后，可定位到跟踪不稳的片段")
             return
-        lo, hi = self.span or (0, len(self.rows))
-        bad = self.rows[lo:hi, 4] < 0.35
+        lo, hi = self.active_span()
+        if lo >= hi:
+            self.note("保留段尚未分析")
+            return
+        bad = self.adjusted[lo:hi, 4] < 0.35
         starts = np.flatnonzero(bad & ~np.r_[False, bad[:-1]]) + lo
         if not len(starts):
             self.note("当前片段未检测到低置信度帧")
@@ -536,12 +570,18 @@ class App(Studio):
         from subjects import candidates
 
         choices = candidates(self.f)
-        dialog = tk.Toplevel(self.r)
+        dialog = ui.popup(self.r)
         dialog.title("选择跟踪主体")
         dialog.transient(self.r)
         dialog.configure(bg=ui.PANEL, padx=18, pady=14)
         dialog.resizable(False, False)
         dialog.photos = []
+
+        def release_photos(event):
+            if event.widget is dialog:
+                dialog.photos.clear()
+
+        dialog.bind("<Destroy>", release_photos, add=True)
         at = self.i
         tk.Label(
             dialog,
@@ -713,10 +753,21 @@ class App(Studio):
         idx = self.i
         if self.ms is not None:
             idx = min(idx, len(self.ms) - 1)
-            score = self.rows[idx, 4]
-            self.conf.config(
-                text=f"质量  {score:.0%}", fg=ui.GREEN if score > 0.35 else "#ff9169"
-            )
+            lo, hi = self.active_span()
+            score = self.adjusted[idx, 4]
+            if not lo <= idx < hi:
+                self.conf.config(
+                    text="片段外" if not self.kept(idx) else "未分析", fg=ui.GOLD
+                )
+            elif idx in self.active_keys:
+                self.conf.config(
+                    text=f"已修正 · 原始 {self.rows[idx, 4]:.0%}", fg=ui.GREEN
+                )
+            else:
+                self.conf.config(
+                    text=f"质量  {score:.0%}",
+                    fg=ui.GREEN if score >= 0.35 else "#ff9169",
+                )
             if self.view:
                 after = (
                     cv.resize(self.live, (w, h))
@@ -760,19 +811,8 @@ class App(Studio):
                     outline=ui.GOLD,
                     width=2,
                 )
-        if (
-            self.hud
-            and self.rows is not None
-            and self.mode != 0
-            and (not self.span or self.span[0] <= idx < self.span[1])
-        ):
-            trail = (
-                self.adjusted[
-                    max(self.span[0] if self.span else 0, idx - 30) : idx + 1, :2
-                ]
-                / self.size
-                * [w, h]
-            )
+        if self.hud and self.rows is not None and self.mode != 0 and lo <= idx < hi:
+            trail = self.adjusted[max(lo, idx - 30) : idx + 1, :2] / self.size * [w, h]
             if self.view:
                 trail = cv.transform(
                     trail[None], e.matrix(self.ms[idx], self.size, w, h)
@@ -786,7 +826,7 @@ class App(Studio):
                 z = np.linalg.norm(self.ms[idx, 0, :2]) if self.view else 1
                 sx, sy = self.rows[idx, 5:7] if self.rows.shape[1] >= 7 else (1, 1)
                 dx, dy = self.box[2] * w * z * sx / 2, self.box[3] * h * z * sy / 2
-                color = ui.GOLD if self.rows[idx, 4] >= 0.35 else "#ff6f51"
+                color = ui.GOLD if self.adjusted[idx, 4] >= 0.35 else "#ff6f51"
                 dx, dy = min(w / 2, dx), min(h / 2, dy)
                 for a in (-1, 1):
                     for b in (-1, 1):
@@ -807,26 +847,22 @@ class App(Studio):
         c.create_line(x - 6, y, x + 6, y, fill="white", width=2)
         c.create_line(x, y - 6, x, y + 6, fill="white", width=2)
 
-    def analyze(self):
+    def kept(self, i):
+        lo, hi = e.interval(self.cut, self.n, self.fps)
+        return lo <= i < hi
+
+    def analyze(self, after=None):
         if self.busy:
             self.cancel = True
             return
         if not self.path:
             self.load()
             return
-        if self.mode and not (self.points or self.box):
-            self.note("请在任意帧选择目标")
-            self.show(0)
+        problem = batch.problem(batch.state(self))
+        if problem:
+            self.guide_target(problem)
             return
         span = e.interval(self.cut, self.n, self.fps)
-        if span[1] - span[0] < 2:
-            self.note("保留片段至少需要两帧")
-            return
-        if self.mode and not span[0] <= self.anchor < span[1]:
-            self.seek_in()
-            self.show(0)
-            self.note("原参考帧已裁掉，请在保留片段内重新选取")
-            return
         width = self.quality.get()
         self.note("正在跟踪…")
 
@@ -834,11 +870,18 @@ class App(Studio):
             self.failures.pop(self.path, None)
             self.rows, self.size = res
             self.span, self.used = span, width
+            self.keys = batch.valid_keys(self.keys, self.anchor, *span)
             self.update()
             self.show(3 if self.H > self.W else 2)
             self.drawtime()
+            self.refresh_library()
+            if not self.covered(self.cut):
+                return
+            if after:
+                after()
+                return
             self.note(
-                f"分析完成  ·  低质量帧 {sum(self.rows[span[0] : span[1], 4] < 0.35)}  ·  拖动白线对比"
+                f"分析完成  ·  低质量帧 {sum(self.adjusted[span[0] : span[1], 4] < 0.35)}  ·  拖动白线对比"
             )
 
         self.job(
@@ -861,26 +904,18 @@ class App(Studio):
         if self.rows is None:
             return
         self.live = None
-        self.adjusted = self.rows.copy()
-        lo, hi = self.span or (0, len(self.rows))
-        self.tracking_info.config(
-            text=f"{hi - lo:,} 帧    ·    质量 {np.mean(self.rows[lo:hi, 4]):.1%}    ·    修正 {len(self.keys)} 帧"
+        lo, hi = self.active_span()
+        self.active_keys = batch.valid_keys(self.keys, self.anchor, lo, hi)
+        self.adjusted = batch.adjust(
+            self.rows, self.size, self.active_keys, self.anchor, lo, hi
         )
-        if self.keys:
-            ids = sorted(set(self.keys) | {self.anchor})
-            delta = np.array(
-                [
-                    np.array(self.keys[i]) * self.size - self.rows[i, :2]
-                    if i != self.anchor
-                    else np.zeros(2)
-                    for i in ids
-                ]
+        self.tracking_info.config(
+            text=(
+                f"{hi - lo:,} 帧  ·  质量 {np.mean(self.adjusted[lo:hi, 4]):.1%}  ·  修正 {len(self.active_keys)} 帧"
+                if hi > lo
+                else "保留段尚未分析"
             )
-            for j in range(2):
-                self.adjusted[:, j] += np.interp(
-                    np.arange(len(self.rows)), ids, delta[:, j]
-                )
-            self.adjusted[ids, 4] = 1.0
+        )
         self.ms, z = e.transforms(
             self.adjusted,
             self.size,
@@ -896,21 +931,72 @@ class App(Studio):
             self.request(True)
         self.draw()
 
+    def proxy_changed(self, *_):
+        if self.path and self.cut:
+            self.refresh_library()
+            if self.rows is not None and self.quality.get() != self.used:
+                self.note("代理尺寸已改变，请重新分析或切回原画质")
+
     def covered(self, cut):
-        if self.rows is None or not self.span:
-            return True
-        lo, hi = e.interval(cut, self.n, self.fps)
-        if lo < self.span[0] or hi > self.span[1]:
-            self.note("片段超出了已分析范围，请重新分析")
+        reason = batch.issue(batch.state(self, cut))
+        if reason or self.ms is None:
+            self.note((reason or "未分析") + "，请检查目标并重新分析")
             return False
         return True
 
-    def export_timeline(self):
+    def guide_target(self, reason):
+        self.seek_in()
+        self.show(0)
+        self.note(
+            {
+                "目标在片段外": "原参考帧已裁掉，请在保留段内重新选取",
+                "待选目标": "请在保留段内选择跟踪目标",
+                "片段太短": "保留片段至少需要两帧",
+            }.get(reason, reason)
+        )
+
+    def export_timeline(self, edit_only=False):
         if not self.path or self.busy:
             return
         self.stop()
+        d = batch.state(self)
+        lo, hi = batch.bounds(d)
+        problem = batch.problem(d)
+        if hi - lo < 2 or (problem and not edit_only):
+            self.guide_target(problem)
+            return
+        label = f"{batch.MODES[self.mode]} · 第 {lo + 1}–{hi} 帧 · {batch.QUALITY[d['width']]}"
+        if not edit_only:
+            reason = batch.issue(d)
+            if reason or self.ms is None:
+                message = (
+                    label + "\n" + (reason or "待分析") + "，按当前设置分析并导出？"
+                )
+                if (
+                    reason == "代理尺寸已改变"
+                    and self.used in batch.QUALITY
+                    and self.ms is not None
+                ):
+                    answer = mb.askyesnocancel(
+                        "分析并导出",
+                        message
+                        + f"\n选“否”切回 {batch.QUALITY[self.used]} 并沿用已有分析。",
+                        parent=self.r,
+                    )
+                    if answer is None:
+                        return
+                    if not answer:
+                        self.quality.set(self.used)
+                        return self.export_timeline()
+                elif not mb.askyesno("分析并导出", message, parent=self.r):
+                    return
+                self.analyze(after=self.export_timeline)
+                return
+        else:
+            label = "仅剪辑 · 无防抖"
         out = fd.asksaveasfilename(
             defaultextension=".mp4",
+            title="导出 60 fps · " + label,
             initialfile=Path(self.path).stem + "_60fps.mp4",
             filetypes=[("MP4", "*.mp4")],
         )
@@ -918,11 +1004,11 @@ class App(Studio):
             return
         import copy
 
-        if not self.covered(self.cut):
+        if not edit_only and not self.covered(self.cut):
             return
         d = copy.deepcopy(self.cut)
-        ms = self.ms if self.ms is not None else np.eye(3)[None, :2]
-        size = self.size if self.ms is not None else [self.W, self.H]
+        ms = np.eye(3)[None, :2] if edit_only else self.ms
+        size = [self.W, self.H] if edit_only else self.size
         report = {}
         self.note("按时间轴导出 60 fps…")
         self.job(
@@ -944,7 +1030,7 @@ class App(Studio):
             ),
             lambda result: mb.showinfo(
                 "导出完成",
-                f"{out}\n{result[0]} 帧 · {d.get('method')} · RIFE {report.get('backend', '')} {report.get('neural', 0)} 帧 {report.get('reason', '')}",
+                f"{out}\n{label}\n{result[0]} 帧 · {d.get('method')} · RIFE {report.get('backend', '')} {report.get('neural', 0)} 帧 {report.get('reason', '')}",
             ),
         )
 
@@ -954,8 +1040,10 @@ class App(Studio):
         if self.ms is None:
             self.note("请先完成分析")
             return
-        if self.span and tuple(self.span) != (0, self.n):
-            self.note("仅分析了保留片段，请使用时间轴导出")
+        if batch.bounds(batch.state(self)) != (0, self.n):
+            self.note("已裁剪片段，请使用时间轴导出")
+            return
+        if not self.covered(self.cut):
             return
         out = fd.asksaveasfilename(
             defaultextension=".mp4",
@@ -1001,11 +1089,13 @@ class App(Studio):
     def open_project(self, path=None):
         if self.busy:
             return
-        path = path or fd.askopenfilename(filetypes=[("稳定项目", "*.aps")])
+        path = path or fd.askopenfilename(filetypes=[("稳定项目", "*.aps *.apsbatch")])
         if not path:
             return
         try:
             d = json.loads(Path(path).read_text(encoding="utf8"))
+            if "clips" in d:
+                return batch.open_project(self, d)
             if not Path(d["path"]).is_file():
                 raise ValueError("原视频不存在")
             if not self.load(d["path"], restore=False):
@@ -1029,9 +1119,14 @@ class App(Studio):
                 self.v[k].set(v)
                 self.labels[k].config(text=str(v) + "%") if k in self.labels else None
             if d["rows"]:
+                if len(d["rows"]) != self.n:
+                    raise ValueError("素材帧数已改变，请重新分析")
                 self.keys = {int(k): v for k, v in d.get("keys", {}).items()}
                 self.rows = np.array(d["rows"])
                 self.span = d.get("span")
+                self.keys = batch.valid_keys(
+                    self.keys, self.anchor, *(self.span or (0, self.n))
+                )
                 self.used = d.get("used", 800)
                 self.size = d["size"]
                 self.update()
@@ -1039,6 +1134,7 @@ class App(Studio):
             self.show(3 if self.H > self.W else 2)
             if self.cut["start"] > 0:
                 self.seek_in()
+            self.refresh_library()
             self.note("项目已打开  ·  空格播放，拖动曲线节点，点击波形设置高光")
         except Exception as ex:
             mb.showerror("项目错误", str(ex))
@@ -1050,7 +1146,7 @@ class App(Studio):
             mb.showinfo("剪辑", "请先导入视频并完成分析")
             return
         self.stop()
-        w = tk.Toplevel(self.r)
+        w = ui.popup(self.r)
         w.title("轻剪辑   /   60 fps")
         w.transient(self.r)
         w.grab_set()
@@ -1357,9 +1453,6 @@ class App(Studio):
             except ValueError:
                 message.config(text="请填写有效高光时间")
                 return
-            if render and not self.covered(dict(start=a, end=b)):
-                message.config(text="片段超出分析范围，请应用曲线后重新分析")
-                return
             self.cut = dict(
                 music=music.get(),
                 neural=neural.get(),
@@ -1377,51 +1470,11 @@ class App(Studio):
                 else ("采样" if data.get("method") == "采样" else "光流")
             )
             self.retime_now()
+            w.destroy()
             if render:
-                out = fd.asksaveasfilename(
-                    parent=w,
-                    defaultextension=".mp4",
-                    initialfile=Path(self.path).stem + "_60fps.mp4",
-                    filetypes=[("MP4", "*.mp4")],
-                )
-                if not out:
-                    return
-                ms = self.ms
-                limit = 0 if full.get() else 1920
-                audio = sound.get()
-                use_rife = neural.get()
-                soundtrack = music.get()
-                report = {}
-                self.note(
-                    "正在导出 · 首次 RIFE 推理需下载 10.6 MB 权重"
-                    if use_rife
-                    else "正在导出…"
-                )
-                self.job(
-                    lambda p: retime.render(
-                        self.path,
-                        out,
-                        ms,
-                        self.size,
-                        a,
-                        b,
-                        speeds,
-                        p,
-                        limit,
-                        audio,
-                        use_rife,
-                        soundtrack,
-                        report,
-                        method=self.cut["method"],
-                    ),
-                    lambda stats: mb.showinfo(
-                        "60 fps 导出完成",
-                        f"{out}\\n共 {stats[0]} 帧，插帧请求 {stats[1]} 帧，RIFE 合成 {report.get('neural', 0)} 帧。{report.get('reason', '')}",
-                    ),
-                )
+                self.export_timeline()
             else:
                 self.note("曲线已更新，空格预览或点击导出视频")
-            w.destroy()
 
         btn(row, "导出 60 fps", lambda: apply(True), "right", ACC)
         btn(row, "应用曲线", lambda: apply(False), "right")
@@ -1429,7 +1482,7 @@ class App(Studio):
     def api(self):
         if self.busy:
             return
-        w = tk.Toplevel(self.r)
+        w = ui.popup(self.r)
         w.title("模型服务")
         w.config(bg=PANEL, padx=18, pady=12)
         w.transient(self.r)
@@ -1591,12 +1644,13 @@ if __name__ == "__main__":
         (neural.ROOT / "check-rife.txt").write_text(verify(), encoding="utf8")
         sys.exit(0)
     root = tk.Tk()
+    ui.reveal(root, 180)
     app = App(root)
     root.update_idletasks()
     for path in sys.argv[1:]:
         if path == "--lan":
             app.lan(auto=True)
-        elif path.lower().endswith(".aps"):
+        elif path.lower().endswith((".aps", ".apsbatch")):
             app.open_project(path)
         else:
             app.load(path)

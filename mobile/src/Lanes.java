@@ -135,6 +135,7 @@ final class Target extends View {
             if(!dragging)return;
             r=new RectF(Math.min(ax,x)*w,Math.min(ay,y)*h,Math.max(ax,x)*w,Math.max(ay,y)*h);
         }else{
+            if(s.position<s.timeline.start||s.position>=s.timeline.end)return;
             double u=s.ready?s.position*1000/s.ms:0;
             double[] pos=s.motion.sample(s.product.centers,u);
             double[] box=s.product.roi;

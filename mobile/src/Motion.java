@@ -90,7 +90,18 @@ public final class Motion {
 
     /** Output is x/y as fractions, radians and zoom about the image centre. */
     public double[][] solve(int mode,int strength){
-        int n=path.size(),k=(mode>=4?4:0);
+        return solve(mode,strength,0,path.size());
+    }
+    // Select the half-open interval by presentation time, including irregular proxies.
+    int[] range(double start,double end,int ms){
+        int lo=0,hi=stamps.length;
+        while(lo<hi&&stamps[lo]*ms*.001+1e-7<start)lo++;
+        while(hi>lo&&stamps[hi-1]*ms*.001+1e-7>=end)hi--;
+        return new int[]{lo,hi};
+    }
+    double[][] solve(int mode,int strength,int lo,int hi){
+        if(lo<0||hi>path.size()||lo>=hi)throw new IllegalArgumentException("片段缺少有效帧");
+        int n=hi-lo,k=(mode>=4?4:0);
         int radius=new int[]{4,10,7,25,10,6}[mode];
         double cap=new double[]{1.065,1.15,1.10,1.17,1.14,1.10}[mode];
         double[][] result=new double[n][4];
@@ -101,7 +112,7 @@ public final class Motion {
             for(int j=Math.max(0,i-radius);j<=Math.min(n-1,i+radius);j++){
                 double f=radius+1-Math.abs(j-i);
                 for(int l=0;l<4;l++)
-                    a[l]+=f*(path.get(mode==3?0:j)[k+l]-path.get(i)[k+l]);
+                    a[l]+=f*(path.get(lo+(mode==3?0:j))[k+l]-path.get(lo+i)[k+l]);
                 sum+=f;
             }
             for(int l=0;l<4;l++)a[l]*=fraction/sum;

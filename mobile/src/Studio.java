@@ -80,7 +80,7 @@ public final class Studio extends Activity {
         buildEditor();
         if(ready&&clip!=null){
             screen.reset(clip);welcome.setVisibility(View.GONE);tools.setVisibility(View.VISIBLE);
-            page(tab);amount=level;neural.setChecked(on);select(id);rebuild();apply();
+            page(tab);reveal(editor,7,170);amount=level;neural.setChecked(on);select(id);rebuild();apply();
         }
     }
     void locate(){
@@ -102,10 +102,11 @@ public final class Studio extends Activity {
     }
     void trackBox(double[] box,String label,int at){
         overlay.dragging=false;overlay.drawing=false;overlay.invalidate();
+        int[] range=motion.range(timeline.start,timeline.end,ms);
         setBusy(true);note("正在跟踪 "+label+"…");
         worker.execute(()->{
             try{
-                product.track(box,false,at);
+                product.track(box,false,at,range[0],range[1]);
                 runOnUiThread(()->{
                     if(isDestroyed())return;
                     subject=label;raw=false;comparison();amount=95;setBusy(false);select(4);
@@ -217,7 +218,22 @@ public final class Studio extends Activity {
         });
         return b;
     }
+    // Animate only the newly visible controls, never transform video or touch targets on the timeline.
+    boolean motionEnabled(){
+        return android.animation.ValueAnimator.areAnimatorsEnabled() &&
+            android.provider.Settings.Global.getFloat(getContentResolver(),
+                android.provider.Settings.Global.WINDOW_ANIMATION_SCALE,1f)>0;
+    }
+    void reveal(View view,int offset,int duration){
+        view.animate().cancel();
+        view.setTranslationY(0);view.setAlpha(1f);
+        if(!motionEnabled())return;
+        view.setTranslationY(dp(offset));view.setAlpha(.42f);
+        view.animate().translationY(0).alpha(1f).setDuration(duration)
+            .setInterpolator(new android.view.animation.PathInterpolator(.2f,.78f,.24f,1f)).start();
+    }
     void page(int id){
+        boolean changed=selectedPage!=id&&ready&&tools.isShown()&&!expanded;
         selectedPage=id;
         if(id!=0&&overlay!=null&&overlay.drawing)editBox();
         for(int i=0;i<3;i++){
@@ -225,6 +241,7 @@ public final class Studio extends Activity {
             tabs[i].setTextColor(i==id?FG:DIM);
             panels[i].setVisibility(i==id?View.VISIBLE:View.GONE);
         }
+        if(changed)reveal(panels[id],6,155);
         if(ready)apply();
     }
     void rebuild(){
@@ -249,11 +266,59 @@ public final class Studio extends Activity {
     void editCut(int which){
         if(!ready||busy||timeline==null)return;
         pause();
-        double t=position;
-        if(which==0)timeline.start=Math.min(t,timeline.end-.2);
-        if(which==1)timeline.end=Math.max(t,timeline.start+.2);
-        if(which==2){timeline.start=0;timeline.end=ms*.001;Arrays.fill(timeline.speeds,1);}
-        rebuild();jump(timeline.start);note("上下拖动五个节点调速  ·  0.5 到 2 倍");
+        Timeline next=timeline.copy();
+        if(which==0)next.start=Math.min(position,next.end-.2);
+        if(which==1)next.end=Math.max(position,next.start+.2);
+        if(which==2)next=new Timeline(ms*.001);
+        applyCut(next,null);
+    }
+    void applyCut(Timeline next,Advisor plan){
+        int[] range=motion.range(next.start,next.end,ms);
+        int lo=range[0],hi=range[1];
+        if(lo>=hi){note("片段内没有有效参考帧，请扩大范围");return;}
+        boolean locked=product.centers!=null;
+        if(locked&&(product.reference<lo||product.reference>=hi)){
+            Sheet prompt=new Sheet("参考帧将被裁掉");
+            prompt.detail("可取消并保留原片段，或解除锁定并在新片段内重新框选。");
+            prompt.action("裁剪并重新框选",true,()->{
+                product.centers=null;
+                finishCut(next,plan);
+                page(0);editBox();
+            });
+            prompt.action("取消裁剪",false,()->{});
+            prompt.show();return;
+        }
+        boolean aiBox=!locked&&plan!=null&&plan.box!=null;
+        if(aiBox&&lo!=0){
+            finishCut(next,plan);
+            page(0);editBox();
+            note("AI 框对应的首帧已裁掉，请在当前帧重新框选");
+            return;
+        }
+        if(!aiBox&&(!locked||(lo==product.trackedLo&&hi==product.trackedHi))){
+            finishCut(next,plan);return;
+        }
+        double[] box=aiBox?plan.box:product.roi;
+        int at=aiBox?0:product.reference;
+        boolean cap=aiBox?plan.product.matches(".*[瓶罐盖].*"):product.preferCap;
+        setBusy(true);note("正在重新跟踪保留片段…");
+        worker.execute(()->{
+            try{
+                product.track(box,cap,at,lo,hi);
+                runOnUiThread(()->{
+                    if(isDestroyed())return;
+                    if(aiBox)subject="AI 商品";
+                    setBusy(false);finishCut(next,plan);
+                });
+            }catch(Exception ex){fail("跟踪失败，原片段与锁定已保留");}
+        });
+    }
+    void finishCut(Timeline next,Advisor plan){
+        timeline=next;
+        if(plan!=null){amount=plan.strength;raw=false;comparison();}
+        rebuild();select(plan==null?mode:plan.mode);
+        if(plan!=null){page(1);sync();}
+        jump(timeline.start);
     }
     void chooseMusic(int kind){
         if(busy||timeline==null)return;
@@ -281,9 +346,8 @@ public final class Studio extends Activity {
         double[] stamps=motion.stamps;
         double u=(position<timeline.start||position>=timeline.end?timeline.start:position)*1000/ms;
         anchorIndex=-1;
-        for(int i=0;i<stamps.length;i++){
-            double time=stamps[i]*ms*.001;
-            if(time+1e-7<timeline.start||time>=timeline.end)continue;
+        int[] range=motion.range(timeline.start,timeline.end,ms);
+        for(int i=range[0];i<range[1];i++){
             if(anchorIndex<0||Math.abs(stamps[i]-u)<Math.abs(stamps[anchorIndex]-u))anchorIndex=i;
         }
         if(anchorIndex<0){note("片段过短，找不到参考帧");return false;}
@@ -391,7 +455,7 @@ public final class Studio extends Activity {
             w.setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(Color.TRANSPARENT));
             w.setGravity(Gravity.BOTTOM);w.setDimAmount(.56f);
             w.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
-            w.setWindowAnimations(android.R.style.Animation_InputMethod);
+            w.setWindowAnimations(motionEnabled()?R.style.SheetMotion:0);
             dialog.show();
             w.setLayout(Math.min(root.getWidth()-dp(16),dp(520)),WindowManager.LayoutParams.WRAP_CONTENT);
         }
@@ -408,26 +472,18 @@ public final class Studio extends Activity {
     void showPlan(Advisor a){
         if(isFinishing()||isDestroyed())return;
         setBusy(false);note("AI 方案已生成，确认后应用");
-        String txt=a.why+String.format(Locale.US,"\n\n%s  ·  %d%%    %s\n剪辑 %.2f – %.2f s     高光 %.2f s\n速度 %s\n%s",Motion.MODES[a.mode],a.strength,product.centers!=null?"保留已有锁定":a.box==null?"":"使用 AI 商品框",a.start,a.end,a.hero,Arrays.toString(a.speeds),song==null?"套用内置 120 BPM 配乐并卡点":"按所选配乐卡点");
+        int[] range=motion.range(a.start,a.end,ms);
+        String lock=product.centers!=null?(product.reference>=range[0]&&product.reference<range[1]?"保留已有锁定":"需重新框选"):
+            a.box==null?"":range[0]==0?"使用 AI 商品框":"需在保留段框选";
+        String txt=a.why+String.format(Locale.US,"\n\n%s  ·  %d%%    %s\n剪辑 %.2f – %.2f s     高光 %.2f s\n速度 %s\n%s",Motion.MODES[a.mode],a.strength,lock,a.start,a.end,a.hero,Arrays.toString(a.speeds),song==null?"套用内置 120 BPM 配乐并卡点":"按所选配乐卡点");
         Sheet sheet=new Sheet(a.product+" · AI 方案");
         sheet.detail(txt);
         sheet.action("应用方案",true,()->{
             if(expanded)expand();
             overlay.drawing=false;
-            amount=a.strength;raw=false;comparison();
-            timeline.start=a.start;timeline.end=a.end;timeline.hero=a.hero;timeline.speeds=a.speeds.clone();
-            if(a.box!=null && product.centers==null){
-                boolean lid=a.product.matches(".*[瓶罐盖].*");
-                setBusy(true);note("正在锁定商品…");
-                worker.execute(()->{
-                    try{
-                        product.track(a.box,lid);subject="AI 商品";
-                        runOnUiThread(()->{setBusy(false);select(a.mode);page(1);rebuild();sync();jump(timeline.start);});
-                    }catch(Exception ex){fail("锁定失败，请重新框选");}
-                });
-                return;
-            }
-            select(a.mode);page(1);rebuild();sync();jump(timeline.start);
+            Timeline next=timeline.copy();
+            next.start=a.start;next.end=a.end;next.hero=a.hero;next.speeds=a.speeds.clone();
+            applyCut(next,a);
         });sheet.show();
     }
     void fileResult(Uri uri,int which){
@@ -585,6 +641,8 @@ public final class Studio extends Activity {
         neural.setOnCheckedChangeListener((v,on)->note(on?"已开启神经网络补帧  ·  1080p60":"关闭补帧  ·  最近帧采样"));
         tools.setVisibility(View.GONE);
         page(0);select(0);setBusy(false);
+        reveal(top,4,160);
+        if(!ready)reveal(welcome,10,210);
     }
     boolean expanded;
     LinearLayout editor;
@@ -595,7 +653,7 @@ public final class Studio extends Activity {
         editor.setVisibility(expanded?View.GONE:View.VISIBLE);
         overlay.setVisibility(expanded?View.INVISIBLE:View.VISIBLE);
         screen.setContentDescription(expanded?"收起预览":"放大预览");
-        if(!expanded)apply();
+        if(!expanded){reveal(editor,8,175);apply();}
     }
     @Override public void onBackPressed(){
         if(expanded&&!busy){expand();return;}
@@ -636,7 +694,9 @@ public final class Studio extends Activity {
         }
         level.setText(amount+"%");strength.setProgress(amount);
         if(motion!=null){
-            data=product.lock(motion.solve(mode,amount),amount);
+            int[] range=motion.range(timeline.start,timeline.end,ms);
+            if(range[0]>=range[1]){data=null;note("未找到有效画面");return;}
+            data=product.solve(motion,mode,amount,range[0],range[1]);
             roi.setText(product.centers==null?"手动框选":"重新框选");
             roi.setTextColor(product.centers==null?FG:MINT);
             screen.refresh();overlay.invalidate();
@@ -678,6 +738,7 @@ public final class Studio extends Activity {
                     if(isDestroyed())return;
                     motion=clip.motion;product=clip.product;ms=duration;timeline=new Timeline(ms*.001);
                     screen.reset(clip);ready=true;tools.setVisibility(View.VISIBLE);
+                    reveal(editor,9,185);
                     rebuild();width=clip.w;height=clip.h;fit();select(mode);setBusy(false);apply();
                 });
             }catch(Exception e){fail("分析失败，请选用 0.25–15 秒的兼容短片");}
@@ -685,7 +746,7 @@ public final class Studio extends Activity {
         });
     }
     void note(String s){runOnUiThread(()->status.setText(s));}
-    void fail(String s){runOnUiThread(()->{setBusy(false);status.setText(s);if(!ready)welcome.setVisibility(View.VISIBLE);});}
+    void fail(String s){runOnUiThread(()->{setBusy(false);status.setText(s);if(!ready){welcome.setVisibility(View.VISIBLE);reveal(welcome,8,170);}});}
     void export(){
         if(exporting){
             cancelExport=true;

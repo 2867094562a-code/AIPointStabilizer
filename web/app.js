@@ -20,7 +20,8 @@ function resetOptions(){
 }
 $('custom').onclick=()=>{
   if(loading||state!=='ready')return;
-  if(mode!=='box')changeMode('box');
+  if(mode!=='box'&&canSwitch())changeMode('box');
+  if(mode!=='box')return;
   $('subject').hidden=false;$('subject').focus()
 };
 $('detect').onclick=async()=>{
@@ -42,6 +43,7 @@ $('detect').onclick=async()=>{
       btn.append(img,document.createTextNode(pick.name));
       btn.onclick=()=>{
         if(at!==anchor||id!==job||loading)return;
+        if(mode!=='box'&&!canSwitch())return;
         changeMode('box');box=pick.box;$('subject').value=pick.name;$('subject').hidden=false;render()
       };
       group.append(btn)
@@ -80,18 +82,25 @@ function changeMode(value){
   for(const btn of $('modes').children)btn.classList.toggle('on',btn.dataset.mode===mode);
   $('hint').textContent=messages[mode];render()
 }
+let lastProfile=0;
+function canSwitch(){
+  return !(box||points.length)||confirm('切换跟踪方式会清除已选目标，继续吗？')
+}
 function preset(){
   const n=$('profile').selectedIndex;
+  if(n>4&&mode!=='box'){
+    if(!canSwitch()){$('profile').selectedIndex=lastProfile;return}
+    changeMode('box')
+  }
+  lastProfile=n;
   $('strength').value=[80,100,95,100,72,100,100][n];
-  $('amount').textContent=$('strength').value+'%';
-  if(n>4&&mode==="box")return;
-  changeMode(n>4?'box':'auto')
+  $('amount').textContent=$('strength').value+'%'
 }
 $('profile').onchange=preset;
 $('strength').oninput=e=>$('amount').textContent=e.target.value+'%';
 $('modes').onclick=e=>{
   const m=e.target.dataset.mode;
-  if(!m||m===mode)return;
+  if(!m||m===mode||!canSwitch())return;
   if(m!=='box'&&$('profile').selectedIndex>4){$('profile').selectedIndex=0;preset()}
   changeMode(m)
 };
@@ -112,7 +121,7 @@ canvas.onpointerdown=e=>{
   if(mode==='box'){origin=p;draft=null;dragId=e.pointerId}
   else if(mode==='point')points=[p];
   else if(points.length<10)points.push(p);
-  render()
+  render();remember()
 };
 canvas.onpointermove=e=>{
   if(!origin||!e.isPrimary||dragId!==e.pointerId)return;
@@ -124,7 +133,7 @@ canvas.onpointerup=e=>{
   canvas.onpointermove(e);origin=null;dragId=null;
   if(!draft||draft[2]<.05||draft[3]<.05)error('选框太小，原有选择已保留');
   else box=draft;
-  draft=null;render()
+  draft=null;render();remember()
 };
 canvas.onpointercancel=e=>{
   if(dragId===e.pointerId){origin=null;draft=null;dragId=null;render()}
@@ -142,16 +151,17 @@ function seek(i){
   const ticket=++serial;
   clearTimeout(seekTimer);
   loading=true;$('submit').disabled=true;error('');
+  if(i!==anchor)storeParams({...config(),anchor:i,points:[],box:null,subject:''});
   seekTimer=setTimeout(()=>{
     const pic=new Image();
     pic.onload=()=>{
       if(ticket!==serial||state!=='ready')return;
       if(anchor!==i){resetOptions();points=[];box=null;origin=null}
-      anchor=i;poster=pic;loading=false;render();$('submit').disabled=false
+      anchor=i;poster=pic;loading=false;render();$('submit').disabled=false;remember()
     };
     pic.onerror=()=>{
       if(ticket!==serial)return;
-      loading=false;$('anchor').value=anchor;stamp(anchor);
+      loading=false;$('anchor').value=anchor;stamp(anchor);remember();
       $('submit').disabled=state!=='ready'||loading||!poster;
   $('scrub').hidden=state!=='ready'||!poster;error('读帧失败，仍保留原来的参考帧，请重试')
     };
@@ -219,12 +229,20 @@ function reset(){
   sessionStorage.removeItem('job');id='';state='';poster=null;
   canvas.hidden=true;$('empty').hidden=false;$('task').hidden=true;
   $('reset').hidden=true;$('new').disabled=false;$('controls').disabled=false;
-  $('submit').disabled=true;$('spec').textContent='原片只发送给当前局域网主机';error('');preset()
+  $('submit').disabled=true;$('spec').textContent='原片只发送给当前局域网主机';error('');changeMode('auto')
 }
-const library=new Map(JSON.parse(sessionStorage.getItem('clips')||'[]'));
+function savedClips(){
+  try{return new Map(JSON.parse(sessionStorage.getItem('clips')||'[]'))}
+  catch{return new Map()}
+}
+const library=savedClips();
 let sending=false;
+function persist(){
+  try{sessionStorage.setItem('clips',JSON.stringify([...library]))}
+  catch{error('浏览器存储不足，刷新后可能丢失当前编辑')}
+}
 function syncList(){
-  sessionStorage.setItem('clips',JSON.stringify([...library]));
+  persist();
   $('library').hidden=library.size<2;
   $('clips').replaceChildren();
   let ready=0,done=0;
@@ -240,16 +258,32 @@ function config(){
   return {mode,anchor,box,points,method,subject:$('subject').value,profile:$('profile').value,strength:+$('strength').value,
     curve:$('curve').value,sound:$('sound').value,width:+$('quality').value,head:+$('head').value,tail:+$('tail').value}
 }
-function remember(){
-  if(library.has(id)&&poster&&state==='ready')library.get(id).params=config()
+function storeParams(p){
+  if(!library.has(id)||!info||state!=='ready')return;
+  // Never overwrite the last valid edit with a partial number or an excluded anchor.
+  try{
+    const [lo,hi]=trimBounds(p,info);
+    if(p.anchor<lo||p.anchor>hi)return
+  }catch{return}
+  library.get(id).params={...p,points:p.points.slice()};
+  persist()
 }
+function remember(){
+  if(!loading&&poster)storeParams(config())
+}
+document.addEventListener('input',e=>{
+  if(e.target.id!=='profile'&&e.target.id!=='anchor')remember()
+});
+document.addEventListener('change',remember);
+document.addEventListener('click',remember);
+window.addEventListener('pagehide',remember);
 function restore(d){
   const p=d?.params;
   $('profile').selectedIndex=0;$('quality').value=800;$('curve').selectedIndex=0;$('sound').selectedIndex=0;
   $('head').value=0;$('tail').value=0;preset();
   $('methods').querySelector('[data-method="光流"]').click();
   if(!p)return;
-  $('profile').value=p.profile;changeMode(p.mode);
+  $('profile').value=p.profile;lastProfile=$('profile').selectedIndex;changeMode(p.mode);
   $('strength').value=p.strength;$('amount').textContent=p.strength+'%';
   $('quality').value=p.width;$('curve').value=p.curve;$('sound').value=p.sound;
   $('methods').querySelector('[data-method="'+p.method+'"]').click();
@@ -343,7 +377,7 @@ async function runAll(all){
     const work=[];
     for(const [k,d] of library){
       if((!all&&k!==id)||d.state!=='ready')continue;
-      try{work.push([k,payload(d.params||defaults(),d.video)])}
+      try{work.push([k,payload(k===id&&poster?config():(d.params||defaults()),d.video)])}
       catch(ex){throw Error(d.name+' · '+ex.message)}
     }
     for(const [k,data] of work){

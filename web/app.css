@@ -109,3 +109,14 @@ header{padding:0 18px;gap:18px;height:68px;border-radius:34px}
 .finder button{min-height:44px;border-radius:22px}
 @media(max-width:540px){header{gap:12px;padding:0 10px 0 16px;height:64px}#theme,#new{font-size:13px;padding:5px 11px}.brand{gap:6px}}
 @media(max-width:370px){header{gap:8px}.brand svg{width:23px}.brand{font-size:15px}}
+
+@media (prefers-reduced-motion: no-preference) {
+  @keyframes revealControls {
+    from { opacity:.4; transform:translateY(6px) }
+    to { opacity:1; transform:translateY(0) }
+  }
+  header, #panel, #choices:not([hidden]), #subject:not([hidden]),
+  #task:not([hidden]), #library:not([hidden]), details[open] > :not(summary) {
+    animation:revealControls 165ms cubic-bezier(.2,.78,.24,1);
+  }
+}

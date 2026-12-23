@@ -55,6 +55,20 @@ public final class Check {
         prod.track(new double[]{.25,.25,.5,.5},false,2);
         require(prod.centers[0][0]==68&&prod.centers[2][0]==72&&prod.centers[4][0]==76);
         require(prod.centers[0][1]==126&&prod.centers[4][1]==130);
+        // Excluded motion must not affect zoom, lock or the first kept pose.
+        Motion cut=new Motion(144,256);
+        cut.stamps=new double[]{0,.12,.28,.43,.75};
+        for(double x:new double[]{-90,25,25,25,190})
+            cut.path.add(new double[]{x,x,0,0,x,x,0,0});
+        require(java.util.Arrays.equals(cut.range(.12,.75,1000),new int[]{1,4}));
+        for(int id=0;id<6;id++)for(double[] row:cut.solve(id,95,1,4))
+            require(java.util.Arrays.equals(row,new double[]{0,0,0,1}));
+        prod.track(new double[]{.25,.25,.5,.5},false,2,1,4);
+        require(prod.centers[1][0]==70&&prod.centers[3][0]==74);
+        double[][] bounded=prod.solve(cut,4,95,1,4);
+        require(bounded.length==5&&bounded[1][3]<1.1);
+        try{prod.track(prod.roi,false,0,1,4);require(false);}
+        catch(IllegalArgumentException expected){require(prod.reference==2);}
         Product packageTrack=new Product(100,150);
         for(int i=0;i<20;i++){
             int[] rgb=new int[15000];

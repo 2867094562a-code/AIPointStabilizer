@@ -11,7 +11,8 @@ final class Product {
     double[][] centers;
     double[] roi;
     double quality;
-    boolean lid;
+    boolean lid,preferCap;
+    int reference,trackedLo,trackedHi;
     int[] queue,seen;int mark;
     Product(int w,int h){this.w=w;this.h=h;stride=(w+1)/2;}
     void add(int[] pixels, ArrayList<double[]> flow){
@@ -156,7 +157,10 @@ final class Product {
     }
     void track(double[] rect,boolean lid){track(rect,lid,0);}
     void track(double[] rect,boolean preferCap,int start){
-        if(start<0||start>=hues.size())throw new IllegalArgumentException("参考帧无效");
+        track(rect,preferCap,start,0,hues.size());
+    }
+    void track(double[] rect,boolean preferCap,int start,int lo,int hi){
+        if(lo<0||hi>hues.size()||start<lo||start>=hi)throw new IllegalArgumentException("参考帧不在片段内");
         double[] box=rect.clone();
         double rw=box[2]*w,rh=box[3]*h;
         if(!(rw>=6&&rh>=6&&box[0]>=0&&box[1]>=0&&box[0]+box[2]<=1.00001&&box[1]+box[3]<=1.00001))
@@ -184,12 +188,12 @@ final class Product {
         double ox=ref==null?0:ref[0]-u,oy=ref==null?0:ref[1]-v;
         Patch patch=new Patch(luma.get(start),u,v,rw,rh);
         int n=hues.size(),ok=1;
-        double[][] path=new double[n][5];
+        double[][] path=new double[n][];
         path[start]=new double[]{u,v,1,1,1};
         double[] px=new double[1024],py=new double[1024];
         for(int dir:new int[]{1,-1}){
             int lost=0;double vx=0,vy=0;
-            for(int i=start+dir;i>=0&&i<n;i+=dir){
+            for(int i=start+dir;i>=lo&&i<hi;i+=dir){
                 double[] prev=path[i-dir];
                 double sx=prev[2],sy=prev[3];
                 int count=0;
@@ -235,9 +239,29 @@ final class Product {
                 path[i]=new double[]{clip(x,w),clip(y,h),sx,sy,trust};
             }
         }
-        roi=box;lid=compact;quality=(double)ok/n;centers=path;
+        // Extend boundary values for interpolation without observing discarded frames.
+        Arrays.fill(path,0,lo,path[lo]);
+        Arrays.fill(path,hi,n,path[hi-1]);
+        reference=start;trackedLo=lo;trackedHi=hi;this.preferCap=preferCap;
+        roi=box;lid=compact;quality=(double)ok/(hi-lo);centers=path;
+    }
+    double[][] solve(Motion motion,int mode,int strength,int lo,int hi){
+        if(centers!=null&&(lo!=trackedLo||hi!=trackedHi))
+            throw new IllegalArgumentException("请按当前范围重新跟踪");
+        double[][] local=motion.solve(mode,strength,lo,hi);
+        if(centers!=null)local=lock(local,strength,Arrays.copyOfRange(centers,lo,hi));
+        int n=motion.path.size();
+        if(local.length==n)return local;
+        double[][] full=new double[n][];
+        System.arraycopy(local,0,full,lo,local.length);
+        Arrays.fill(full,0,lo,local[0]);
+        Arrays.fill(full,hi,n,local[local.length-1]);
+        return full;
     }
     double[][] lock(double[][] data,int strength){
+        return lock(data,strength,centers);
+    }
+    private double[][] lock(double[][] data,int strength,double[][] centers){
         if(centers==null||strength==0)return data;
         double[] lo=new double[2],hi=new double[2],sorted=new double[centers.length];
         for(int a=0;a<2;a++){

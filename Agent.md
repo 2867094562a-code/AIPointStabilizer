@@ -32,7 +32,7 @@
 
 ## 在这台电脑上工作
 
-源码位于 E:\AIPointStabilizer，部署副本位于 E:\Apps\AIPointStabilizer-0.10.0。只在源码目录修改代码，工作区的 dist 是可重建产物。部署副本独立于源码，不会随着 git pull 自动改变。当前用户的模型缓存在 %LOCALAPPDATA%\AIPointStabilizer。视频和 .aps 文件归用户所有，发布时排除。
+源码位于 E:\AIPointStabilizer，部署副本位于 E:\Apps\AIPointStabilizer-0.10.1。只在源码目录修改代码，工作区的 dist 是可重建产物。部署副本独立于源码，不会随着 git pull 自动改变。当前用户的模型缓存在 %LOCALAPPDATA%\AIPointStabilizer。视频及 .aps、.apsbatch 文件归用户所有，发布时排除。
 
 在 PowerShell 中执行下列命令，首次配置按 README 创建虚拟环境。避免使用全局 Python 中的多份 OpenCV。
 
@@ -100,6 +100,12 @@ git status --short
 先阅读 LAN.md。使用 python -m unittest discover，再用 --lan 测试独立打包的 EXE。验证网页上传、框选、60 fps 下载、停止并重新开启服务，以及 MCP 初始化、列出工具、取消和删除。打包时包含 web 静态资源、Waitress 及其许可。保留主入口的 freeze_support，避免启动处理子进程时弹出重复窗口。
 服务只绑定选定网卡的私有 IPv4 地址。保留来源、子网、容量与参数检查。局域网不做配对，不允许指定主机路径、任意 URL 或访问主机大模型密钥。发布前排除真实视频、任务标识和本机地址。
 
+
+## 0.10.1 回归
+
+- 用 test_editing.py 检查单条与批量导出条件，确认已裁掉帧和黑边外的点击对矩阵无影响。用两条素材重开 .apsbatch，核对参考帧、代理、轨迹、修正与当前素材。缺少任一原视频时不要替换正在编辑的项目。
+- 手机裁剪统一通过 applyCut，在区间内跟踪并求解。检查切换主题、裁掉参考帧、缩小范围和恢复全片。窗口动画在 mobile/res 内定义，构建时由 aapt2 生成 R.java。Windows 新弹窗使用 desktop.popup，动画不得阻塞 Tk、视频解码或任务取消。检查系统禁用动画时可直接操作。
+- 安装验证应使用未注册该版本的隔离目录和 --no-links。卸载后检查用户文件不变且临时助手被移除。installer/Cleanup.ps1 只处理本次临时文件，禁止使用通配清理。
 
 ## 0.10 维护要点
 

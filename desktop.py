@@ -1,5 +1,6 @@
 """Presentation of the Windows editor. All actions are handled by App and Studio."""
 
+import time
 import tkinter as tk
 from tkinter import font as tkfont
 
@@ -10,6 +11,48 @@ import rhythm
 
 import os, sys
 from pathlib import Path
+
+
+def motion_enabled():
+    if os.name != "nt":
+        return False
+    import ctypes
+
+    enabled = ctypes.c_int()
+    # SPI_GETCLIENTAREAANIMATION follows the Windows animation preference.
+    return bool(
+        ctypes.windll.user32.SystemParametersInfoW(0x1042, 0, ctypes.byref(enabled), 0)
+        and enabled.value
+    )
+
+
+def reveal(window, duration=145):
+    """Fade a mapped window once. Never wait for animation before enabling input."""
+    if not motion_enabled() or window.attributes("-alpha") != 1:
+        return
+    window.attributes("-alpha", 0.18)
+
+    def mapped(event):
+        if event.widget is not window:
+            return
+        window.unbind("<Map>", binding)
+        _fade(window, time.perf_counter(), duration)
+
+    binding = window.bind("<Map>", mapped, add=True)
+
+
+def _fade(window, start, duration):
+    t = min(1, (time.perf_counter() - start) * 1000 / duration)
+    window.attributes("-alpha", 1 - 0.82 * (1 - t) ** 3)
+    if t < 1:
+        window.after(15, _fade, window, start, duration)
+
+
+def popup(owner, **kw):
+    window = tk.Toplevel(owner, **kw)
+    reveal(window)
+    return window
+
 
 # Colors are shared with the timeline. Theme changes never re-open the video.
 KEYS = "BG PANEL GRAY FG DIM ACC BLUE GREEN GOLD LINE TINT INK".split()
@@ -141,6 +184,10 @@ def surface(c, x, y, w, h, r, fill, outline=None, knob=None):
     if w < 2 or h < 2:
         return
     key = (w, h, r, fill, c["bg"], outline, knob)
+    if not hasattr(c, "plate_key"):
+        # Tcl image deletion belongs to the UI thread even if a dialog's
+        # callbacks remain reachable until cyclic garbage collection.
+        c.bind("<Destroy>", lambda e: setattr(e.widget, "plate", None), add=True)
     if getattr(c, "plate_key", None) != key:
         yy, xx = np.ogrid[:h, :w]
         dx = np.maximum(0, np.abs(xx + 0.5 - w * 0.5) - w * 0.5 + r)
@@ -416,6 +463,7 @@ class Action(tk.Canvas):
             if not self.hot or not self.winfo_viewable():
                 return
             self.bubble = b = tk.Toplevel(self)
+            reveal(b, 100)
             b.overrideredirect(True)
             b.geometry(
                 f"+{self.winfo_rootx()}+{self.winfo_rooty() + self.winfo_height() + 3}"

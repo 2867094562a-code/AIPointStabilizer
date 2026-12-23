@@ -1,13 +1,19 @@
 """Lightweight in-memory per-clip decisions. No decoded videos in the batch list."""
 
+import json
+import math
+import tempfile
+import tkinter as tk
 from copy import deepcopy
 from pathlib import Path
-import tkinter as tk
+from tkinter import filedialog as fd
 from tkinter import messagebox as mb
-import math
+
 import cv2 as cv
-import engine
+import numpy as np
+
 import desktop as ui
+import engine
 
 MODES = ("全局", "单点", "多点", "AI 框", "商品")
 QUALITY = {480: "快速代理 480", 800: "标准 800", 1280: "精细 1280"}
@@ -21,44 +27,213 @@ def problem(d):
     start, end = bounds(d)
     if end - start < 2:
         return "片段太短"
-    if d["mode"] and not (d["points"] or d["box"]):
+    if d["mode"] and not (d["points"] if d["mode"] in (1, 2) else d["box"]):
         return "待选目标"
     if d["mode"] and not start <= d["anchor"] < end:
         return "目标在片段外"
     return ""
 
 
+def issue(d):
+    invalid = problem(d)
+    if invalid:
+        return invalid
+    if d.get("error"):
+        return "上次分析失败"
+    if d["rows"] is None:
+        return "待分析"
+    if tuple(d["span"] or (0, d["n"])) != bounds(d):
+        return "裁剪范围已改变"
+    if d["used"] != d["width"]:
+        return "代理尺寸已改变"
+    return ""
+
+
 def current(d):
-    return (
-        d["rows"] is not None
-        and tuple(d["span"] or (0, d["n"])) == bounds(d)
-        and d["used"] == d["width"]
+    return not issue(d)
+
+
+def state(a, cut=None):
+    return dict(
+        n=a.n,
+        fps=a.fps,
+        mode=a.mode,
+        anchor=a.anchor,
+        points=a.points,
+        box=a.box,
+        cut=cut if cut is not None else a.cut,
+        rows=a.rows,
+        width=a.quality.get(),
+        used=a.used,
+        span=a.span,
+        error=a.failures.get(a.path, ""),
     )
+
+
+def valid_keys(keys, anchor, lo, hi):
+    if not lo <= anchor < hi:
+        return {}
+    return {
+        i: p
+        for i, p in keys.items()
+        if i != anchor and lo <= i < hi and len(p) == 2 and all(0 <= v <= 1 for v in p)
+    }
+
+
+def adjust(rows, size, keys, anchor, lo, hi):
+    adjusted = rows.copy()
+    if not keys:
+        return adjusted
+    ids = sorted([*keys, anchor])
+    delta = np.array(
+        [
+            np.array(keys[i]) * size - rows[i, :2] if i != anchor else np.zeros(2)
+            for i in ids
+        ]
+    )
+    for j in range(2):
+        adjusted[lo:hi, j] += np.interp(np.arange(lo, hi), ids, delta[:, j])
+    adjusted[list(keys), 4] = 1
+    return adjusted
 
 
 def remember(a):
     if not a.path:
         return
-    a.clips[a.path] = dict(
+    d = state(a)
+    d.update(
         path=a.path,
-        n=a.n,
-        fps=a.fps,
         cut=deepcopy(a.cut),
-        mode=a.mode,
-        anchor=a.anchor,
         points=deepcopy(a.points),
         box=deepcopy(a.box),
         subject=getattr(a, "subject", ""),
         profile=a.profile.get(),
         keys=deepcopy(a.keys),
         settings={k: v.get() for k, v in a.v.items()},
-        rows=a.rows,
         size=getattr(a, "size", None),
-        width=a.quality.get(),
-        used=a.used,
-        span=a.span,
-        error=a.failures.get(a.path, ""),
     )
+    a.clips[a.path] = d
+
+
+def save_project(a):
+    if a.busy or not a.path:
+        return
+    path = fd.asksaveasfilename(
+        parent=a.r, defaultextension=".apsbatch", filetypes=[("整批工程", "*.apsbatch")]
+    )
+    if not path:
+        return
+    remember(a)
+    project = dict(version=1, active=a.path, clips=[a.clips[p] for p in a.paths])
+    tmp = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w", encoding="utf8", dir=Path(path).parent, delete=False
+        ) as f:
+            tmp = Path(f.name)
+            json.dump(
+                project,
+                f,
+                ensure_ascii=False,
+                allow_nan=False,
+                default=lambda x: x.tolist(),
+            )
+        tmp.replace(path)
+        a.note(f"已保存整批工程 · {len(a.paths)} 条素材")
+    except Exception as ex:
+        mb.showerror("无法保存工程", str(ex), parent=a.r)
+    finally:
+        if tmp:
+            tmp.unlink(missing_ok=True)
+
+
+def thumbnail(path, w, h):
+    cap = cv.VideoCapture(path)
+    try:
+        pic = cap.read()[1]
+        if pic is None:
+            raise ValueError("无法读取视频 · " + Path(path).name)
+        k = min(68 / w, 64 / h)
+        return cv.resize(pic, (max(1, round(w * k)), max(1, round(h * k))))
+    finally:
+        cap.release()
+
+
+def validate(d, settings):
+    path = Path(d["path"])
+    if not path.is_file():
+        raise ValueError("找不到原视频 · " + path.name)
+    n, fps, w, h = engine.probe(str(path))
+    if n != d["n"] or abs(fps - d["fps"]) >= 0.001:
+        raise ValueError("原视频已改变 · " + path.name)
+    cut = d["cut"]
+    if not (
+        0 <= cut["start"] < cut["end"] <= n / fps + 0.001
+        and len(cut["speeds"]) == 5
+        and all(math.isfinite(x) and x > 0 for x in cut["speeds"])
+        and d["mode"] in range(len(MODES))
+        and d["width"] in QUALITY
+        and 0 <= d["anchor"] < n
+        and set(d["settings"]) == set(settings)
+        and all(len(p) == 2 for p in d["points"])
+        and (d["box"] is None or len(d["box"]) == 4)
+    ):
+        raise ValueError("工程参数无效 · " + path.name)
+    d.setdefault("profile", "自定义")
+    d["keys"] = {int(k): p for k, p in d["keys"].items()}
+    if d["rows"] is not None:
+        rows = np.asarray(d["rows"], dtype=float)
+        lo, hi = d["span"] or (0, n)
+        if not (
+            rows.shape in ((n, 5), (n, 7))
+            and np.isfinite(rows).all()
+            and 0 <= lo < hi <= n
+            and d["used"] in QUALITY
+            and len(d["size"]) == 2
+            and min(d["size"]) > 0
+        ):
+            raise ValueError("轨迹数据无效 · " + path.name)
+        d["rows"] = rows
+        d["keys"] = valid_keys(d["keys"], d["anchor"], lo, hi)
+    return w, h, thumbnail(str(path), w, h)
+
+
+def open_project(a, data):
+    from studio import photo, stamp
+
+    active = data["active"]
+    items = {d["path"]: d for d in data["clips"]}
+    if data["version"] != 1 or active not in items or len(items) != len(data["clips"]):
+        raise ValueError("整批工程格式无效")
+    if a.paths and not mb.askyesno(
+        "打开整批工程", "将替换当前素材库，未保存的修改会丢失。继续吗？", parent=a.r
+    ):
+        return
+    settings = list(a.v)
+
+    def work(progress):
+        cards = {}
+        for i, (p, d) in enumerate(items.items()):
+            cards[p] = validate(d, settings)
+            progress((i + 1) / len(items))
+        return cards
+
+    def done(cards):
+        thumbs = {
+            p: (photo(card), f"{w} × {h}", stamp(items[p]["n"] / items[p]["fps"]))
+            for p, (w, h, card) in cards.items()
+        }
+        if not a.load(active, restore=False):
+            return
+        a.paths = list(items)
+        a.thumbs = thumbs
+        a.clips = items
+        a.saved = {}
+        a.failures = {p: d["error"] for p, d in items.items() if d.get("error")}
+        restore(a, items[active])
+        a.note(f"已恢复整批工程 · {len(items)} 条素材 · " + status(items[active]))
+
+    a.job(work, done)
 
 
 def restore(a, d):
@@ -74,8 +249,12 @@ def restore(a, d):
     a.box = deepcopy(d["box"])
     a.subject = d.get("subject", "")
     a.invalidate()
+    if d.get("error"):
+        a.failures[a.path] = d["error"]
     for k, v in d["settings"].items():
         a.v[k].set(v)
+        if k in a.labels:
+            a.labels[k].config(text=f"{v}%")
     a.rows = d["rows"]
     a.size = d["size"]
     a.keys = deepcopy(d["keys"])
@@ -110,13 +289,7 @@ def import_many(a, files):
                 continue
             try:
                 n, fps, w, h = engine.probe(path)
-                cap = cv.VideoCapture(path)
-                try:
-                    pic = cap.read()[1]
-                    k = min(68 / w, 64 / h)
-                    card = cv.resize(pic, (max(1, round(w * k)), max(1, round(h * k))))
-                finally:
-                    cap.release()
+                card = thumbnail(path, w, h)
                 ready.append((path, n, fps, w, h, card))
             except Exception:
                 bad.append(Path(path).name)
@@ -189,7 +362,9 @@ def finished(a, result):
     if output:
         rows, size = output
         d.update(rows=rows, size=size, span=span, used=quality)
+        d["keys"] = valid_keys(d["keys"], d["anchor"], *span)
         if a.path == path:
+            a.keys = deepcopy(d["keys"])
             a.rows, a.size = output
             a.span, a.used = span, quality
             a.update()
@@ -250,7 +425,7 @@ def panel(a):
         return
     a.stop()
     remember(a)
-    w = tk.Toplevel(a.r, bg=ui.BG)
+    w = ui.popup(a.r, bg=ui.BG)
     w.title("批量分析")
     w.transient(a.r)
     w.grab_set()
@@ -355,7 +530,7 @@ def panel(a):
             return
         if any(d["path"] == a.path for d in items):
             a.cut = deepcopy(a.clips[a.path]["cut"])
-            a.clock_update()
+            a.retime_now()
             a.seek_in()
             a.drawtime()
         a.refresh_library()

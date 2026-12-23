@@ -28,8 +28,9 @@ Copy-Item "$dest\lib" $gen -Recurse
 Push-Location $gen
 try {
     Invoke-AndroidBuild "$bt\aapt2.exe" @('compile','--dir',"$PSScriptRoot\res",'-o','res.zip')
-    Invoke-AndroidBuild "$bt\aapt2.exe" @('link','--manifest',"$PSScriptRoot\AndroidManifest.xml",'-I',$api,'-o','base.apk','-A',"$gen\assets",'res.zip')
-    $src = (Get-ChildItem "$PSScriptRoot\src\*.java").FullName
+    $resources=New-Item -ItemType Directory -Path "$gen\generated"
+    Invoke-AndroidBuild "$bt\aapt2.exe" @('link','--java',$resources.FullName,'--manifest',"$PSScriptRoot\AndroidManifest.xml",'-I',$api,'-o','base.apk','-A',"$gen\assets",'res.zip')
+    $src = @((Get-ChildItem "$PSScriptRoot\src\*.java").FullName) + @((Get-ChildItem $resources.FullName -Filter R.java -Recurse).FullName)
     Invoke-AndroidBuild "$bin\javac.exe" (@('-encoding','UTF-8','-source','8','-target','8','-bootclasspath',"$api;$bt\core-lambda-stubs.jar",'-d',$classes)+$src)
     Invoke-AndroidBuild "$bin\jar.exe" @('cf','code.jar','-C',$classes,'.')
     Invoke-AndroidBuild "$bin\java.exe" @('-cp',"$bt\lib\d8.jar",'com.android.tools.r8.D8','--min-api','29','--lib',$api,'code.jar')
@@ -41,7 +42,7 @@ try {
         [IO.File]::WriteAllText($secret,[guid]::NewGuid().ToString('N'))
         Invoke-AndroidBuild "$bin\keytool.exe" @('-genkeypair','-alias','test','-keystore',$ks,'-keyalg','RSA','-keysize','2048','-validity','3650','-dname','CN=AI Point Test','-storepass:file',$secret)
     }
-    $apk = Join-Path $dest 'AI-Point-0.10-test.apk'
+    $apk = Join-Path $dest 'AI-Point-0.10.1-test.apk'
     $signer = "$bt\lib\apksigner.jar"
     Invoke-AndroidBuild "$bin\java.exe" @('-jar',$signer,'sign','--ks',$ks,'--ks-pass',"file:$secret",'--out',$apk,'aligned.apk')
     Invoke-AndroidBuild "$bin\java.exe" @('-jar',$signer,'verify','--verbose',$apk)

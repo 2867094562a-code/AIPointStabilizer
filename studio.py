@@ -1,14 +1,19 @@
 """Direct manipulation timeline, transport and live audio/video preview."""
 
-import os, time, tkinter as tk
-from tkinter import filedialog as fd
+import os
+import time
+import tkinter as tk
 from pathlib import Path
-import numpy as np
+from tkinter import filedialog as fd
+
 import cv2 as cv
-import preview, rhythm, retime
+import numpy as np
 
 import desktop as ui
-from desktop import FG, DIM, ACC, BLUE, GRAY, PANEL, GREEN
+import preview
+import retime
+import rhythm
+from desktop import ACC, BLUE, DIM, FG, GRAY, GREEN, PANEL
 
 
 def photo(bgr):
@@ -135,18 +140,19 @@ class Studio:
                 w / 2, h / 2 + 15, text="添加视频", font=ui.face(), fill=ui.BLUE
             )
             return
+        import batch
+
         for j, p in enumerate(self.paths):
             y = 80 * j
             thumb, wh, dt = self.thumbs[p]
             active = p == self.path
-            if p in self.clips and not active:
-                import batch
 
+            if p in self.clips and not active:
                 d = self.clips[p]
                 dt = f"{d['cut']['start']:.1f}–{d['cut']['end']:.1f}s · {batch.status(d)}"
             elif active and self.cut:
                 dt = f"{self.cut['start']:.1f}–{self.cut['end']:.1f}s · " + (
-                    "已分析" if self.rows is not None else "编辑中"
+                    batch.status(batch.state(self))
                 )
             ui.rounded(
                 c,
@@ -272,6 +278,9 @@ class Studio:
 
     def retime_now(self):
         self.clock_update()
+        if self.keys:
+            self.update()
+        self.refresh_library()
         self.drawtime()
         if self.playing:
             self.request(True)
@@ -671,10 +680,20 @@ class Studio:
                     ].flatten(),
                     fill=col,
                 )
-            for k in self.keys:
+            lo, hi = self.active_span()
+            for k in self.active_keys:
+                if not lo <= k < hi:
+                    continue
                 x = self.xat(k / self.fps)
                 c.create_polygon(x, 181, x + 5, 187, x, 193, x - 5, 187, fill="#ffcb69")
-            for x in np.flatnonzero(self.rows[ids, 4] < 0.35) * w / len(ids) + left:
+            for x in (
+                np.flatnonzero(
+                    (self.adjusted[ids, 4] < 0.35) & (ids >= lo) & (ids < hi)
+                )
+                * w
+                / len(ids)
+                + left
+            ):
                 c.create_line(x, 175, x, 179, fill="#ff8060")
         self.playhead()
 
@@ -728,6 +747,8 @@ class Studio:
             d = self.cut
             if not d["start"] < d["hero"] < d["end"]:
                 d["hero"] = (d["start"] + d["end"]) / 2
+            if self.keys:
+                self.update()
             self.drawtime()
             self.seek_in()
             self.refresh_library()

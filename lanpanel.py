@@ -22,7 +22,7 @@ def open_panel(app, auto=False):
         app.lan_window.deiconify()
         app.lan_window.lift()
         return
-    w = app.lan_window = tk.Toplevel(app.r, bg=ui.BG)
+    w = app.lan_window = ui.popup(app.r, bg=ui.BG)
     w.title("AI Point  ·  局域网与 MCP")
     w.resizable(False, False)
     w.transient(app.r)
@@ -200,6 +200,10 @@ def open_panel(app, auto=False):
 
         tick()
         try:
+            if not hasattr(qr, "image"):
+                qr.bind(
+                    "<Destroy>", lambda e: setattr(e.widget, "image", None), add=True
+                )
             qr.image = qr_image(host.url + "/")
             qr.config(image=qr.image, bg="white")
         except (cv.error, tk.TclError, AttributeError):
