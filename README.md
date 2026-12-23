@@ -2,6 +2,14 @@
 
 Windows 版使用 Tk、NumPy、OpenCV 和 ncnn，支持本地跟踪、剪辑和 60 fps 输出。无需安装 CUDA 或 PyTorch。另提供独立的 [Android 试用版](mobile/README.md)，支持缩略图时间轴、点按放大、按显示时间戳预览、商品框选跟踪、五点曲线变速、音乐卡点、MiMo 视觉建议及离线 RIFE 1080p60 短片导出。下文介绍 Windows 版。
 
+[![AI Point Stabilizer 0.10.2 宣传片封面，点击下载 50 秒视频](docs/promo-0.10.2.jpg)](https://github.com/2867094562a-code/AIPointStabilizer/releases/download/v0.10.2/AI-Point-Stabilizer-0.10.2-50s.mp4)
+
+**[下载 50 秒宣传片](https://github.com/2867094562a-code/AIPointStabilizer/releases/download/v0.10.2/AI-Point-Stabilizer-0.10.2-50s.mp4)**　·　[Windows 和 Android 下载](https://github.com/2867094562a-code/AIPointStabilizer/releases/tag/v0.10.2)　·　[演示方法和素材来源](docs/promo-0.10.2.md)
+
+**同一镜头，看看锁定前后。** 左边保留原始运镜，右边让冲浪者保持在画面中的同一位置。两边以相同速度慢放，锁定后会有一定裁切。
+
+![冲浪镜头的原始运镜与主体锁定同步对比](docs/compare-0.10.2.webp)
+
 ## 0.10.2 剪辑修复
 
 - 预览与时间轴导出共用跟踪分析的帧区间。入点包含，出点不包含。慢放、采样、光流与 RIFE 在最后一帧后保持该帧，避免混入刚剪掉的画面。仍可在视频轨道手动定位片段外的原片以调整范围。
