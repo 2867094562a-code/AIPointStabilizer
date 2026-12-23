@@ -4,7 +4,7 @@ Windows 版使用 Tk、NumPy、OpenCV 和 ncnn，支持本地跟踪、剪辑和 
 
 [![AI Point Stabilizer 0.10.2 宣传片封面，点击下载 50 秒视频](docs/promo-0.10.2.jpg)](https://github.com/2867094562a-code/AIPointStabilizer/releases/download/v0.10.2/AI-Point-Stabilizer-0.10.2-50s.mp4)
 
-**[下载 50 秒宣传片](https://github.com/2867094562a-code/AIPointStabilizer/releases/download/v0.10.2/AI-Point-Stabilizer-0.10.2-50s.mp4)**　·　[Windows 和 Android 下载](https://github.com/2867094562a-code/AIPointStabilizer/releases/tag/v0.10.2)　·　[演示方法和素材来源](docs/promo-0.10.2.md)
+**[下载 50 秒宣传片](https://github.com/2867094562a-code/AIPointStabilizer/releases/download/v0.10.2/AI-Point-Stabilizer-0.10.2-50s.mp4)**　·　[Windows 0.11.1 下载](https://github.com/2867094562a-code/AIPointStabilizer/releases/tag/v0.11.1)　·　[Android 0.10.2 测试版](https://github.com/2867094562a-code/AIPointStabilizer/releases/tag/v0.10.2)　·　[演示方法和素材来源](docs/promo-0.10.2.md)
 
 **同一镜头，看看锁定前后。** 左边保留原始运镜，右边让冲浪者保持在画面中的同一位置。两边以相同速度慢放，锁定后会有一定裁切。
 
