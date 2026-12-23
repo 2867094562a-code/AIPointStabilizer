@@ -258,7 +258,7 @@ def process(folder, settings, pipe, cancel):
             zoom=zoom,
             lock=lock or bool(d["points"] or d["box"]),
             rotate=rotate,
-            scale=scale,
+            scale=scale or (bool(d["box"]) and name == "手持轻稳"),
             crop=True,
             product=product,
             profile=name,

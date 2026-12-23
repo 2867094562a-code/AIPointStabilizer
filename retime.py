@@ -3,9 +3,22 @@
 import os, shutil, subprocess, tempfile
 from pathlib import Path
 import engine as e
+import formats
 from engine import cv, np
 
 FLAGS = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+
+
+def effective(cut):
+    """Keep disabled edits intact in the project. Preview and export share this view."""
+    d = cut.copy()
+    if not cut.get("beats_on", True):
+        if d.get("music"):
+            d.update(music="", sound=cut.get("original_sound", True))
+        d["speeds"] = cut.get("pre_beat", d["speeds"])
+    if not cut.get("speed_on", True):
+        d["speeds"] = [1.0] * 5
+    return d
 
 
 def speed_at(u, speeds):
@@ -147,10 +160,14 @@ def render(
     music="",
     report=None,
     method=None,
+    preset=formats.DEFAULT,
 ):
     if not shutil.which("ffmpeg") or not shutil.which("ffprobe"):
         raise RuntimeError("需要 FFmpeg 和 ffprobe")
-    if Path(src).resolve() == Path(out).resolve():
+    ext, video_codec, audio_codec = formats.FORMATS[preset]
+    if Path(out).suffix.lower() != ext:
+        raise ValueError("文件扩展名应为 " + ext)
+    if Path(out).resolve() in {Path(src).resolve(), Path(music or src).resolve()}:
         raise ValueError("请选择不同的导出文件")
     n, fps, W, H = e.probe(src)
     if end > n / fps + 0.001:
@@ -163,96 +180,91 @@ def render(
     normal = all(x == 1 for x in speeds)
     factor = min(1, limit / max(W, H)) if limit else 1
     w, h = [max(2, round(x * factor / 2) * 2) for x in (W, H)]
-    cap = cv.VideoCapture(src)
+    cap = cv.VideoCapture(src) if video_codec else None
     count = 0
     neural_flow = None
     try:
         with tempfile.TemporaryDirectory(dir=Path(out).parent) as tmp:
             folder = Path(tmp)
-            movie = folder / "stream.mp4"
-            final = folder / "final.mp4"
-            cmd = [
-                "ffmpeg",
-                "-nostdin",
-                "-loglevel",
-                "error",
-                "-f",
-                "rawvideo",
-                "-s",
-                f"{w}x{h}",
-                "-pix_fmt",
-                "bgr24",
-                "-r",
-                "60",
-                "-i",
-                "pipe:0",
-                "-an",
-                "-c:v",
-                "libx264",
-                "-crf",
-                "17",
-                "-preset",
-                "veryfast",
-                "-pix_fmt",
-                "yuv420p",
-                str(movie),
-            ]
-            flow = Optical(w, h)
-            if neural_mode:
-                import neural
+            final = folder / ("final" + ext)
+            if video_codec:
+                movie = folder / ("stream" + ext)
+                cmd = [
+                    "ffmpeg",
+                    "-nostdin",
+                    "-loglevel",
+                    "error",
+                    "-f",
+                    "rawvideo",
+                    "-s",
+                    f"{w}x{h}",
+                    "-pix_fmt",
+                    "bgr24",
+                    "-r",
+                    "60",
+                    "-i",
+                    "pipe:0",
+                    "-an",
+                    "-c:v",
+                    *video_codec.split(),
+                    str(movie),
+                ]
+                flow = Optical(w, h)
+                if neural_mode:
+                    import neural
 
-                flow = neural_flow = neural.Neural(w, h, flow)
+                    flow = neural_flow = neural.Neural(w, h, flow)
 
-            def read(i):
-                ok, f = cap.read()
-                if not ok:
-                    raise ValueError("视频解码中断")
-                if (W, H) != (w, h):
-                    f = cv.resize(f, (w, h), interpolation=cv.INTER_AREA)
-                return e.warp(f, ms[min(i, len(ms) - 1)], size)
+                def read(i):
+                    ok, f = cap.read()
+                    if not ok:
+                        raise ValueError("视频解码中断")
+                    if (W, H) != (w, h):
+                        f = cv.resize(f, (w, h), interpolation=cv.INTER_AREA)
+                    return e.warp(f, ms[min(i, len(ms) - 1)], size)
 
-            idx = lo
-            cap.set(1, idx)
-            a = read(idx)
-            b = read(idx + 1) if idx + 1 < hi else a
-            with tempfile.TemporaryFile() as log:
-                p = subprocess.Popen(
-                    cmd, stdin=subprocess.PIPE, stderr=log, creationflags=FLAGS
-                )
-                try:
-                    for j, at in enumerate(positions):
-                        while idx < int(at):
-                            idx += 1
-                            a = b
-                            b = read(idx + 1) if idx + 1 < hi else a
-                        u = at - idx
-                        if should_mix(u, fps, method, normal):
-                            f = flow.mix(a, b, u, idx)
-                            count += 1
-                        else:
-                            f = a if u < 0.5 else b
-                        p.stdin.write(f.tobytes())
-                        progress(0.96 * (j + 1) / len(positions))
-                    p.stdin.close()
-                    if p.wait():
-                        raise BrokenPipeError()
-                except BrokenPipeError:
-                    log.seek(0)
-                    raise RuntimeError(log.read().decode(errors="replace")[-500:])
-                finally:
-                    if p.poll() is None:
-                        p.kill()
-                        p.wait()
-                    if not p.stdin.closed:
-                        p.stdin.close()
-            if neural_flow:
-                neural_flow.close()
-                if report is not None:
-                    report.update(
-                        backend=neural_flow.backend,
-                        neural=neural_flow.count,
-                        reason=neural_flow.reason,
+                idx = lo
+                cap.set(1, idx)
+                a = read(idx)
+                b = read(idx + 1) if idx + 1 < hi else a
+                with tempfile.TemporaryFile() as log:
+                    p = subprocess.Popen(
+                        cmd, stdin=subprocess.PIPE, stderr=log, creationflags=FLAGS
                     )
+                    try:
+                        for j, at in enumerate(positions):
+                            while idx < int(at):
+                                idx += 1
+                                a = b
+                                b = read(idx + 1) if idx + 1 < hi else a
+                            u = at - idx
+                            if should_mix(u, fps, method, normal):
+                                f = flow.mix(a, b, u, idx)
+                                count += 1
+                            else:
+                                f = a if u < 0.5 else b
+                            p.stdin.write(f.tobytes())
+                            progress(0.96 * (j + 1) / len(positions))
+                        p.stdin.close()
+                        if p.wait():
+                            raise BrokenPipeError()
+                    except BrokenPipeError:
+                        log.seek(0)
+                        raise RuntimeError(log.read().decode(errors="replace")[-500:])
+                    finally:
+                        if p.poll() is None:
+                            p.kill()
+                            p.wait()
+                        if not p.stdin.closed:
+                            p.stdin.close()
+                if neural_flow:
+                    neural_flow.close()
+                    if report is not None:
+                        report.update(
+                            backend=neural_flow.backend,
+                            neural=neural_flow.count,
+                            reason=neural_flow.reason,
+                        )
             has_audio = (
                 sound
                 and not music
@@ -302,11 +314,13 @@ def render(
                             str(snd),
                         ]
                     )
+            if report is not None:
+                report.update(width=w, height=h, has_audio=bool(snd))
             if snd:
+                progress(0.97)
                 run(
                     [
-                        "-i",
-                        str(movie),
+                        *(["-i", str(movie)] if video_codec else []),
                         "-f",
                         "f32le",
                         "-ar",
@@ -315,21 +329,24 @@ def render(
                         "2",
                         "-i",
                         str(snd),
-                        "-c:v",
-                        "copy",
+                        *(["-c:v", "copy"] if video_codec else []),
                         "-c:a",
-                        "aac",
-                        "-b:a",
-                        "192k",
-                        "-movflags",
-                        "+faststart",
+                        *audio_codec.split(),
+                        *(
+                            ["-movflags", "+faststart"]
+                            if ext in (".mp4", ".mov", ".m4a")
+                            else []
+                        ),
                         str(final),
                     ]
                 )
+            elif not video_codec:
+                raise ValueError("未启用音轨或原片无音频，请先选择配乐或打开原声")
             progress(1)
             os.replace(final if snd else movie, out)
     finally:
         if neural_flow:
             neural_flow.close()
-        cap.release()
+        if cap is not None:
+            cap.release()
     return len(positions), count

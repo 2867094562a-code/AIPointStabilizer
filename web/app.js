@@ -88,12 +88,12 @@ function canSwitch(){
 }
 function preset(){
   const n=$('profile').selectedIndex;
-  if(n>4&&mode!=='box'){
+  if([5,6].includes(n)&&mode!=='box'){
     if(!canSwitch()){$('profile').selectedIndex=lastProfile;return}
     changeMode('box')
   }
   lastProfile=n;
-  $('strength').value=[80,100,95,100,72,100,100][n];
+  $('strength').value=[80,100,95,100,72,100,100,100][n];
   $('amount').textContent=$('strength').value+'%'
 }
 $('profile').onchange=preset;
@@ -101,7 +101,7 @@ $('strength').oninput=e=>$('amount').textContent=e.target.value+'%';
 $('modes').onclick=e=>{
   const m=e.target.dataset.mode;
   if(!m||m===mode||!canSwitch())return;
-  if(m!=='box'&&$('profile').selectedIndex>4){$('profile').selectedIndex=0;preset()}
+  if(m!=='box'&&[5,6].includes($('profile').selectedIndex)){$('profile').selectedIndex=0;preset()}
   changeMode(m)
 };
 $('methods').onclick=e=>{
@@ -157,7 +157,7 @@ function seek(i){
     pic.onload=()=>{
       if(ticket!==serial||state!=='ready')return;
       if(anchor!==i){resetOptions();points=[];box=null;origin=null}
-      anchor=i;poster=pic;loading=false;render();$('submit').disabled=false;remember()
+      anchor=i;poster=pic;loading=false;render();$('submit').disabled=false;remember();syncList()
     };
     pic.onerror=()=>{
       if(ticket!==serial)return;
@@ -197,7 +197,7 @@ function update(s){
         if(current!==id)return;
         poster=pic;src=s.poster;info=v;setBounds(config(),v);$('anchor').value=anchor;stamp(anchor);
         $('scrub').hidden=$('submit').disabled=state!=='ready';
-        canvas.width=pic.width;canvas.height=pic.height;canvas.hidden=false;$('empty').hidden=true;render()
+        canvas.width=pic.width;canvas.height=pic.height;canvas.hidden=false;$('empty').hidden=true;render();syncList()
       };
       pic.onerror=()=>error('画面暂时读取失败，正在重试');
       pic.src=s.poster+(anchor&&state==='ready'?'?anchor='+anchor:'')
@@ -253,6 +253,8 @@ function syncList(){
   }
   $('summary').textContent=ready+' 条待处理 · '+done+' 条已完成';
   $('all').disabled=sending||loading||!ready||[...library.values()].some(d=>d.state==='preparing');
+  $('guide').disabled=$('all').disabled||!poster;
+  $('guide').textContent=[...library.values()].some(d=>d.state==='ready'&&d.params?.mode==='box'&&!d.params.box)?'下一个待框选':'逐条框选';
 }
 function config(){
   return {mode,anchor,box,points,method,subject:$('subject').value,profile:$('profile').value,strength:+$('strength').value,
@@ -327,6 +329,22 @@ function setBounds(p,v){
 }
 $('head').onchange=$('tail').onchange=()=>trim(false);
 $('trimAll').onclick=()=>trim(true);
+$('guide').onclick=()=>{
+  if(loading||sending)return;
+  remember();
+  const ready=[...library].filter(([,d])=>d.state==='ready');
+  const todo=ready.filter(([,d])=>!d.params?.box);
+  if(!todo.length){syncList();error('已全部框选，可以批量稳定并导出。');return}
+  if(todo.some(([,d])=>d.params?.points?.length)&&!confirm('逐条框选将替换已有的手动跟踪点，继续吗？'))return;
+  for(const [,d] of todo){
+    const p=d.params||defaults();
+    d.params={...p,mode:'box',anchor:p.mode==='box'?p.anchor:trimBounds(p,d.video)[0],points:[],box:null};
+  }
+  if(todo.some(([k])=>k===id)){
+    changeMode('box');seek(library.get(id).params.anchor);syncList();
+    error('请拖框，完成后点击「下一个待框选」。')
+  }else showClip(todo[0][0]);
+};
 function defaults(){return {mode:'auto',anchor:0,box:null,points:[],method:'光流',profile:$('profile').options[0].value,
   strength:80,curve:'1,1,1,1,1',sound:'原声',width:800,head:0,tail:0}}
 async function upload(files){
@@ -380,6 +398,7 @@ async function runAll(all){
       try{work.push([k,payload(k===id&&poster?config():(d.params||defaults()),d.video)])}
       catch(ex){throw Error(d.name+' · '+ex.message)}
     }
+    if(all&&work.some(([,p])=>p.box)&&work.some(([,p])=>!p.box&&!p.points.length)&&!confirm('部分素材没有框选，将按全局防抖处理，继续吗？'))return;
     for(const [k,data] of work){
       const s=await api('/render',data,k);
       library.get(k).state=s.state;

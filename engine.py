@@ -80,6 +80,51 @@ def fit(p, q):
     return M, len(p)
 
 
+def scene_depth(a, b):
+    """Fallback for a small/occluded target. Require broad image support."""
+    h, w = a.shape
+    if max(h, w) > 480:
+        size = (round(w * 480 / max(w, h)), round(h * 480 / max(w, h)))
+        a, b = (cv.resize(f, size, interpolation=cv.INTER_AREA) for f in (a, b))
+    p = cv.goodFeaturesToTrack(a, 100, 0.015, 11)
+    if p is None or len(p) < 12:
+        return 0.0
+    p = p.reshape(-1, 2)
+    q, ok = flow(a, b, p)
+    if ok.sum() < 10:
+        return 0.0
+    m, inliers = cv.estimateAffinePartial2D(p[ok], q[ok], ransacReprojThreshold=1.4)
+    if m is None or inliers.sum() < max(10, 0.50 * ok.sum()):
+        return 0.0
+    span = np.ptp(p[ok][inliers.ravel() != 0], axis=0)
+    step = np.linalg.norm(m[0, :2])
+    if min(span / a.shape[::-1]) < 0.28 or not 0.935 < step < 1.07:
+        return 0.0
+    return np.log(step)
+
+
+def local_motion(prev, gray, p, q, good, M):
+    """Measure roll/depth near manual points without moving a selected anchor."""
+    if not good.any():
+        return M
+    a, b = p[good], q[good]
+    origin = a.mean(0)
+    radius = np.clip(0.65 * np.ptp(a, axis=0) + min(gray.shape) * 0.14, 34, 115)
+    x, y = np.maximum(0, origin - radius).astype(int)
+    pts = corners(prev, (x, y, *np.ceil(2 * radius).astype(int)))
+    if len(pts) < 5:
+        return M if len(a) > 2 else fit(a[:1], b[:1])[0]
+    other, ok = flow(prev, gray, pts)
+    measured, num = fit(pts[ok], other[ok])
+    if num < 5 or num < 0.55 * ok.sum() or np.linalg.norm(np.ptp(pts[ok], axis=0)) < 24:
+        return M if len(a) > 2 else fit(a[:1], b[:1])[0]
+    offset = b - a @ measured[:2, :2].T
+    if np.linalg.norm(np.median(offset, axis=0) - measured[:2, 2]) > 3.5:
+        return M
+    measured[:2, 2] = np.median(offset, axis=0)
+    return measured
+
+
 def _frames(cap, w, h, start, back, low):
     # Decode forward within bounded blocks. Avoid seeking once per reversed frame.
     def read():
@@ -231,6 +276,7 @@ def _pass(path, points, box, progress, width, product, start, back, meta):
     corrections = []
     outlines = []
     depth_steps = []
+    zoom_steps = [0.0]
     try:
         for f in itertools.islice(_frames(c, w, h, start, back, lo), n):
             g = cv.cvtColor(f, cv.COLOR_BGR2GRAY)
@@ -284,13 +330,43 @@ def _pass(path, points, box, progress, width, product, start, back, meta):
                             q[j] = (x0 + pos[0] + 12, y0 + pos[1] + 12)
                 M, count = fit(p[good], q[good])
                 score = count / max(1, len(p))
+                if box and count >= 4:
+                    # Sparse or clustered inliers can translate a box, but cannot
+                    # reliably measure its depth or roll. Preserve centre motion.
+                    point = target.center
+                    mapped = M[:2, :2] @ point + M[:2, 2]
+                    spread = np.linalg.norm(np.ptp(p[good], axis=0)) / np.linalg.norm(
+                        target.size
+                    )
+                    step = np.linalg.norm(M[0, :2])
+                    if (
+                        spread < 0.30
+                        or score < 0.35
+                        or (count < 7 and (not 0.97 < step < 1.03 or score < 0.65))
+                        or not 0.915 < step < 1.09
+                    ):
+                        M[:2, :2] = np.eye(2)
+                        M[:2, 2] = mapped - point
                 if not direct and count < 4:
                     M = np.eye(3)
                     score = 0
+                if direct:
+                    M = local_motion(prev, g, p, q, good, M)
                 Tprev = T
                 T = M @ T
                 if box:
+                    use_local = (
+                        count >= 10
+                        and score >= 0.55
+                        and min(target.size) > 42
+                        and spread > 0.36
+                    )
                     center, score, reliable = target.advance(f, g, M, score, count)
+                    if not product:
+                        if reliable and score >= 0.35 and use_local:
+                            zoom_steps.append(np.log(np.linalg.norm(M[0, :2])))
+                        else:
+                            zoom_steps.append(scene_depth(prev, g))
                     if not reliable or score < 0.35:
                         T = Tprev.copy()
                     predicted = (T @ [*A, 1])[:2]
@@ -340,6 +416,8 @@ def _pass(path, points, box, progress, width, product, start, back, meta):
         rows = np.array(rows)
         if box:
             smooth_boxes(rows, corrections, fps)
+            if not product:
+                rows[:, 3] = np.cumsum(zoom_steps)
         if product:
             # Outline fusion measures roll/depth. Respect the user's chosen centre.
             pos = rows[:, :2].copy()
@@ -456,7 +534,8 @@ def transforms(
     # Isolated low confidence frames are interpolated before filtering.
     good = np.flatnonzero(rows[:, 4] >= 0.35)
     if len(good):
-        for j in range(4):
+        # Box depth also has independent scene measurements across occlusions.
+        for j in range(3 if rows.shape[1] == 7 and not product else 4):
             x[:, j] = np.interp(np.arange(len(x)), good, x[good, j])
     sigma = max(0.5, fps * smooth / 180)
     y = cv.GaussianBlur(
@@ -476,6 +555,21 @@ def transforms(
         target = np.broadcast_to(target, x.shape).copy()
         target[:, 2:] = blur(x[:, 2:], max(1, fps * smooth / 145))
     d = (target - x) * strength / 100
+    if scale and lock and not product and profile != "定机位":
+        # Keep intentional pushes. Suppress fast breathing around the slow trend.
+        from shape_track import blur
+
+        slow = blur(x[:, 3], max(0.85, min(sigma, fps * 0.19)))
+        if np.ptp(slow) < 0.035 and np.ptp(x[:, 3]) < 0.145:
+            slow[:] = x[min(anchor, len(x) - 1), 3]
+        d[:, 3] = np.clip((slow - x[:, 3]) * strength / 100, -0.075, 0.075)
+    if profile == "云台步行" and not lock:
+        # Keep the direction of a deliberate pan. Vertical travel is more
+        # affected by footsteps than horizontal travel on a gimbal.
+        from shape_track import blur
+
+        d[:, 0] *= 0.45
+        d[:, 1] = (blur(x[:, 1], max(sigma, fps * 0.33)) - x[:, 1]) * strength / 100
     if profile == "横移跟拍":
         d[:, 0] *= 0.24
     if product:

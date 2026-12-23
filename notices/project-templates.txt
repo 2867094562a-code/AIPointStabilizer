@@ -1,0 +1,4 @@
+The two draft JSON templates in exchange_data are from pyJianYingDraft 0.2.7 by gary318.
+https://github.com/GuanYixuan/pyJianYingDraft
+Distributed under the Apache License 2.0 (pyJianYingDraft.txt).
+AI Point populates its own timelines and local media references at export.

@@ -3,6 +3,7 @@
 import multiprocessing
 import subprocess
 import tempfile
+import time
 from pathlib import Path
 
 
@@ -63,6 +64,38 @@ def check(browser, url, clip):
     for width in (320, 360, 390, 768):
         t.set_viewport_size(dict(width=width, height=840))
         assert t.evaluate("document.documentElement.scrollWidth<=innerWidth")
+    t.locator("#file").set_input_files(clip)
+
+    def until(expr):
+        deadline = time.monotonic() + 50
+        while not t.evaluate(expr):
+            if time.monotonic() > deadline:
+                raise AssertionError([expr, t.locator("#error").inner_text(), errors])
+            t.wait_for_timeout(100)
+
+    until("library.size===2 && [...library.values()].every(d=>d.state==='ready')")
+    t.wait_for_selector("#submit:enabled")
+    t.fill("#head", "0.1")
+    t.locator("#head").blur()
+    t.wait_for_selector("#submit:enabled")
+    t.locator("#trimAll").tap()
+    t.wait_for_selector("#submit:enabled")
+    t.locator("#guide:enabled").tap()
+    t.wait_for_selector("#submit:enabled")
+    assert t.evaluate("anchor===3&&mode==='box'&&!box")
+    rect.scroll_into_view_if_needed()
+    r = rect.bounding_box()
+    move(0.25, 0.2)
+    t.mouse.down()
+    move(0.66, 0.6)
+    t.mouse.up()
+    assert t.evaluate(
+        "[...library.values()].every(d=>d.params.box&&d.params.head===0.1)"
+    )
+    assert t.evaluate("document.documentElement.scrollWidth<=innerWidth")
+    t.locator("#all:enabled").tap()
+    until("[...library.values()].every(d=>d.state==='done')")
+    assert t.is_visible("#download")
     assert not errors, errors
     t.close()
 

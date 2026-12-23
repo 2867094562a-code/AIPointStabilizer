@@ -2,7 +2,8 @@ import multiprocessing
 
 if __name__ == "__main__":
     multiprocessing.freeze_support()
-import json
+import projects
+import delivery
 import os
 import queue
 import sys
@@ -81,7 +82,7 @@ class App(Studio):
         self.r = r
         self.retiring = []
         self.lan_host = self.lan_window = None
-        r.title("AI Point Stabilizer  ·  Windows 0.10.2")
+        r.title("AI Point Stabilizer  ·  Windows 0.11.0")
         r.configure(bg=ui.BG)
         r.minsize(1080, 655)
         r.geometry(
@@ -99,6 +100,7 @@ class App(Studio):
             except (OSError, AttributeError):
                 pass
         r.option_add("*Font", "{Microsoft YaHei UI} 10")
+        self.cut = None
         self.path = None
         self.paths = []
         self.clips = {}
@@ -131,13 +133,15 @@ class App(Studio):
                 [
                     ("导入视频", self.load),
                     ("打开项目", self.open_project),
-                    ("保存当前素材", self.save),
-                    ("保存整批工程", lambda: batch.save_project(self)),
+                    ("保存当前素材  ·  .aipoint", self.save),
+                    ("保存整批工程  ·  Ctrl+S", lambda: batch.save_project(self)),
+                    ("导出成片、音频或剪辑工程", self.deliver),
+                    ("快速导出 MP4", self.export_timeline),
                     (
                         "仅剪辑导出（无防抖）",
-                        lambda: self.export_timeline(edit_only=True),
+                        lambda: self.deliver(edit_only=True),
                     ),
-                    ("批量分析", self.batch),
+                    ("批量稳定", self.batch),
                     ("原速稳定导出", self.render),
                 ],
             ),
@@ -180,6 +184,7 @@ class App(Studio):
         self.can.bind("<B1-Motion>", self.move)
         self.can.bind("<ButtonRelease-1>", self.release)
         self.can.bind("<Button-3>", lambda _: self.undo())
+        r.bind("<Control-s>", lambda _: batch.save_project(self))
         r.bind("<space>", lambda _: self.toggle())
         r.bind("<Left>", lambda _: self.goto(self.i - 1))
         r.bind("<Right>", lambda _: self.goto(self.i + 1))
@@ -253,7 +258,6 @@ class App(Studio):
             try:
                 self.last = 0
                 res = work(progress)
-                progress(1)
                 self.jobs.put((done, res))
             except Exception as exc:
                 self.jobs.put(("error", str(exc)))
@@ -277,7 +281,7 @@ class App(Studio):
             self.batch_title = ""
             self.start.set(caption="开始分析", style="primary")
             if fn == "error":
-                self.note("已停止")
+                self.note(x if "取消" in x else "已停止")
                 if "取消" not in x:
                     self.note("任务未完成 · " + x[:85])
                     if (
@@ -291,6 +295,15 @@ class App(Studio):
 
     def batch(self):
         batch.panel(self)
+
+    def deliver(self, edit_only=False):
+        if self.busy:
+            return
+        if not self.path:
+            self.load()
+            return
+        batch.remember(self)
+        delivery.dialog(self, [self.clips[self.path]], edit_only=edit_only)
 
     def load(self, path=None, restore=True):
         if self.busy:
@@ -361,6 +374,10 @@ class App(Studio):
             self.v[k].set(v)
             if k in self.labels:
                 self.labels[k].config(text=f"{v}%")
+        if name == "云台步行" and self.mode:
+            self.v["lock"].set(True)
+        if self.mode == 3 and name == "手持轻稳":
+            self.v["scale"].set(True)
         if self.rows is not None:
             self.update()
         elif product and not self.box:
@@ -387,11 +404,14 @@ class App(Studio):
             if not mb.askyesno("切换跟踪", msg + "继续吗？", parent=self.r):
                 return False
         self.mode = i
-        self.profile.set("商品环绕" if i == 4 else "自定义")
+        gimbal = self.profile.get() == "云台步行" and i != 4
+        self.profile.set("商品环绕" if i == 4 else "云台步行" if gimbal else "自定义")
         for j, b in enumerate(self.modes):
             b.set(active=i == j)
         self.show(0)
         self.v["lock"].set(i > 0)
+        if i in (1, 2, 3):
+            self.v["scale"].set(True)
         if i == 4:
             for k, v in dict(
                 rotate=True,
@@ -724,7 +744,11 @@ class App(Studio):
                 self.subject = self.subject or "手动框选"
                 self.anchor = self.i
                 self.invalidate()
-                self.note(f"参考帧 {self.i} · 点击开始分析，向前和向后跟踪")
+                self.note(
+                    "已框选 · 点击左侧保存并下一条"
+                    if getattr(self, "box_queue", [])
+                    else f"参考帧 {self.i} · 点击开始分析，向前和向后跟踪"
+                )
             else:
                 self.draw()
         self.drag = None
@@ -798,7 +822,7 @@ class App(Studio):
             c.create_text(x + j, y + h / 2, text="◀▶", fill=BG)
             for pos, s in [(x + 36, "原始"), (x + w - 36, "稳定后")]:
                 ui.rounded(c, pos - 30, y + 8, 60, 25, 12, ui.INK)
-                c.create_text(pos, y + 20, text=s, fill=FG)
+                c.create_text(pos, y + 20, text=s, fill=ui.FG)
         if self.hud and self.i == self.anchor and (self.view == 0 or self.ms is None):
             for a, b in self.points:
                 self.cross(x + w * a, y + h * b)
@@ -1014,7 +1038,7 @@ class App(Studio):
 
         if not edit_only and not self.covered(self.cut):
             return
-        d = copy.deepcopy(self.cut)
+        d = retime.effective(copy.deepcopy(self.cut))
         ms = np.eye(3)[None, :2] if edit_only else self.ms
         size = [self.W, self.H] if edit_only else self.size
         report = {}
@@ -1070,10 +1094,14 @@ class App(Studio):
         if not self.path or self.busy:
             return
         path = fd.asksaveasfilename(
-            defaultextension=".aps", filetypes=[("稳定项目", "*.aps")]
+            defaultextension=projects.EXT,
+            title="保存当前素材 · 限本机当前 Windows 账户",
+            filetypes=[("AI Point 工程", "*.aipoint")],
         )
         if path:
             data = dict(
+                n=self.n,
+                fps=self.fps,
                 cut=self.cut,
                 keys=self.keys,
                 anchor=self.anchor,
@@ -1090,22 +1118,33 @@ class App(Studio):
                 rows=None if self.rows is None else self.rows.tolist(),
                 size=getattr(self, "size", None),
             )
-            Path(path).write_text(json.dumps(data), encoding="utf8")
+            try:
+                projects.write(path, data)
+            except Exception as ex:
+                mb.showerror("无法保存工程", str(ex), parent=self.r)
+                return
             self.saved[self.path] = path
-            self.note("项目已保存")
+            self.note("工程已保存 · 仅本机当前 Windows 账户可打开，请保留原片及配乐")
 
     def open_project(self, path=None):
         if self.busy:
             return
-        path = path or fd.askopenfilename(filetypes=[("稳定项目", "*.aps *.apsbatch")])
+        path = path or fd.askopenfilename(
+            filetypes=[("AI Point 工程", "*.aipoint *.aps *.apsbatch")]
+        )
         if not path:
             return
         try:
-            d = json.loads(Path(path).read_text(encoding="utf8"))
+            d = projects.read(path)
+            batch.end_guide(self)
             if "clips" in d:
                 return batch.open_project(self, d)
             if not Path(d["path"]).is_file():
                 raise ValueError("原视频不存在")
+            if "n" in d:
+                n, fps, _, _ = e.probe(d["path"])
+                if n != d["n"] or abs(fps - d["fps"]) >= 0.001:
+                    raise ValueError("原视频已更换，请重新导入")
             if not self.load(d["path"], restore=False):
                 return
             self.saved[self.path] = path
@@ -1162,6 +1201,7 @@ class App(Studio):
         dur = self.n / self.fps
         data = self.cut or dict(start=0, end=dur, speeds=[1.0] * 5, reason="")
         speeds = data["speeds"].copy()
+        before_beat = list(data.get("pre_beat", []))
         music = tk.StringVar(value=data.get("music", ""))
         hero = tk.StringVar(
             value=str(data.get("hero", round((data["start"] + data["end"]) / 2, 3)))
@@ -1248,6 +1288,7 @@ class App(Studio):
 
         def drag(event):
             i = max(0, min(4, round((event.x - 52) / 167)))
+            before_beat.clear()
             speeds[i] = round(max(0.5, min(2, (222 - event.y) / 98)), 2)
             draw()
 
@@ -1259,6 +1300,7 @@ class App(Studio):
         row = frame(w)
 
         def preset(v):
+            before_beat.clear()
             speeds[:] = v
             draw()
 
@@ -1329,7 +1371,11 @@ class App(Studio):
                 preset(d["speeds"])
                 hero.set(str(d.get("hero", round((d["start"] + d["end"]) / 2, 3))))
                 message.config(text=d["reason"])
-                if music.get():
+                if (
+                    music.get()
+                    and data.get("beats_on", True)
+                    and data.get("speed_on", True)
+                ):
                     snap()
 
             message.config(text="模型正在分析…")
@@ -1379,7 +1425,10 @@ class App(Studio):
                     return
                 beats[:] = list(v)
                 controls, actual, target = rhythm.align(a, b, h, speeds, v)
-                preset(controls)
+                if not before_beat:
+                    before_beat[:] = speeds
+                speeds[:] = controls
+                draw()
                 status.config(
                     text=f"高光 {actual[0]:.2f}s · 偏差 {abs(target[0] - actual[0]) * 1000:.0f}ms"
                 )
@@ -1462,6 +1511,10 @@ class App(Studio):
                 message.config(text="请填写有效高光时间")
                 return
             self.cut = dict(
+                show_speed=data.get("show_speed", True),
+                show_beats=data.get("show_beats", True),
+                speed_on=data.get("speed_on", True),
+                beats_on=data.get("beats_on", True),
                 music=music.get(),
                 neural=neural.get(),
                 hero=highlight,
@@ -1472,6 +1525,9 @@ class App(Studio):
                 full=full.get(),
                 reason=message.cget("text"),
             )
+            if before_beat:
+                self.cut["pre_beat"] = before_beat.copy()
+            self.cut["original_sound"] = data.get("original_sound", sound.get())
             self.cut["method"] = (
                 "RIFE"
                 if neural.get()
@@ -1658,7 +1714,7 @@ if __name__ == "__main__":
     for path in sys.argv[1:]:
         if path == "--lan":
             app.lan(auto=True)
-        elif path.lower().endswith((".aps", ".apsbatch")):
+        elif path.lower().endswith((".aps", ".apsbatch", projects.EXT)):
             app.open_project(path)
         else:
             app.load(path)

@@ -1,10 +1,12 @@
 $ErrorActionPreference = 'Stop'
 Set-Location $PSScriptRoot
 $python = '.venv\Scripts\python.exe'
-& $python -m PyInstaller --noconfirm --onedir --windowed --icon logo.ico --add-data "mark.png;." --add-data "web;web" --add-data ".venv\Lib\site-packages\cv2\data\haarcascade_frontalface_default.xml;cv2/data" --add-binary ".venv\Lib\site-packages\ncnn.libs\*.dll;ncnn.libs" --exclude-module PIL --name AIPointStabilizer main.py
+& $python -m PyInstaller --noconfirm --onedir --windowed --icon logo.ico --add-data "mark.png;." --add-data "web;web" --add-data "exchange_data;exchange_data" --add-data ".venv\Lib\site-packages\cv2\data\haarcascade_frontalface_default.xml;cv2/data" --add-binary ".venv\Lib\site-packages\ncnn.libs\*.dll;ncnn.libs" --exclude-module PIL --name AIPointStabilizer main.py
 if ($LASTEXITCODE) { throw "Build failed" }
 $target = 'dist\AIPointStabilizer'
 Copy-Item README.md,LAN.md $target
+$docs = New-Item -ItemType Directory -Force "$target\docs"
+Copy-Item docs\validation-0.11.0.md $docs
 if (-not (Test-Path "$target\_internal\ncnn\*.pyd")) { throw "ncnn missing" }
 $site = '.venv\Lib\site-packages'
 $lic = New-Item -ItemType Directory -Force "$target\licenses"

@@ -14,12 +14,12 @@ using System.Windows.Controls;
 using System.Windows.Markup;
 using System.Windows.Media.Imaging;
 #endif
-[assembly:AssemblyVersion("0.10.2.0")]
+[assembly:AssemblyVersion("0.11.0.0")]
 [assembly:AssemblyProduct("AI Point Stabilizer")]
-[assembly:AssemblyTitle("AI Point Stabilizer 0.10.2")]
+[assembly:AssemblyTitle("AI Point Stabilizer 0.11.0")]
 static class Package {
-    const string Product="AI Point Stabilizer", Version="0.10.2", Exe="AIPointStabilizer.exe", Remove="Uninstall.exe";
-    const string Key=@"Software\Microsoft\Windows\CurrentVersion\Uninstall\AIPointStabilizer-0.10.2";
+    const string Product="AI Point Stabilizer", Version="0.11.0", Exe="AIPointStabilizer.exe", Remove="Uninstall.exe";
+    const string Key=@"Software\Microsoft\Windows\CurrentVersion\Uninstall\AIPointStabilizer-0.11.0";
     static readonly Assembly Current=Assembly.GetExecutingAssembly();
     static Stream Read(string name){return Current.GetManifestResourceStream(name);}
     static string Checksum(string path){
@@ -84,7 +84,7 @@ static class Package {
         if(!File.Exists(self)||Checksum(self)!=Checksum(Current.Location))return 3;
         bool quiet=args.Contains("--quiet");
         if(String.Equals(self,Current.Location,StringComparison.OrdinalIgnoreCase)){
-            if(!quiet&&MessageBox.Show("卸载 AI Point Stabilizer 0.10.2？\n项目、素材、模型和用户配置会保留。",Product,MessageBoxButton.YesNo)!=MessageBoxResult.Yes)return 0;
+            if(!quiet&&MessageBox.Show("卸载 AI Point Stabilizer 0.11.0？\n项目、素材、模型和用户配置会保留。",Product,MessageBoxButton.YesNo)!=MessageBoxResult.Yes)return 0;
             string helper=Path.Combine(Path.GetTempPath(),"AI-Point-"+Guid.NewGuid().ToString("N")+".exe");
             File.Copy(self,helper);
             string hash=Checksum(self);
@@ -124,7 +124,7 @@ static class Package {
             for(string p=Path.GetDirectoryName(path);p!=root;p=Path.GetDirectoryName(p))folders.Add(p);
         folders.Add(root);
         foreach(var p in folders.OrderByDescending(a=>a.Length))try{Directory.Delete(p,false);}catch(IOException){}
-        if(!quiet)MessageBox.Show("已卸载 AI Point Stabilizer 0.10.2。",Product);
+        if(!quiet)MessageBox.Show("已卸载 AI Point Stabilizer 0.11.0。",Product);
         return 0;
     }
 #else
@@ -199,7 +199,7 @@ static class Package {
         var folder=Get<TextBox>("Folder");folder.Text=DefaultDir;
         folder.TextChanged+=(o,e)=>folder.ToolTip=folder.Text;
         folder.ToolTip=folder.Text;
-        if(args.Contains("--preview"))folder.Text=@"E:\Apps\AIPointStabilizer-0.10.2";
+        if(args.Contains("--preview"))folder.Text=@"E:\Apps\AIPointStabilizer-0.11.0";
         var next=Get<Button>("Next");var cancel=Get<Button>("Cancel");var browse=Get<Button>("Browse");
         var check=Get<CheckBox>("Shortcut");var bar=Get<ProgressBar>("Bar");
         var state=Get<TextBlock>("State");

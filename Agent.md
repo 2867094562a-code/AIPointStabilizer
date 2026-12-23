@@ -10,6 +10,7 @@
 | lanpanel.py / lan.py | 主机窗口、网卡选择、网页与 MCP 入口 |
 | lanjobs.py / presets.py | 共用预设、临时目录、串行队列与子进程 |
 | web/ / test_lan.py | 免配对客户端与局域网测试 |
+| projects.py / delivery.py / formats.py / exchange.py | 本机账户保护的工程、串行导出、编码预设和剪辑交换文件 |
 | batch.py | 多素材裁剪、参考帧校验、参数暂存和串行分析 |
 | desktop.py | Windows 主界面、分段选择、开关、工具栏和窗口尺寸适配 |
 | studio.py | 主时间轴直接编辑、预览传输与素材库 |
@@ -32,7 +33,7 @@
 
 ## 在这台电脑上工作
 
-源码位于 E:\AIPointStabilizer，部署副本位于 E:\Apps\AIPointStabilizer-0.10.2。只在源码目录修改代码，工作区的 dist 是可重建产物。部署副本独立于源码，不会随着 git pull 自动改变。当前用户的模型缓存在 %LOCALAPPDATA%\AIPointStabilizer。视频及 .aps、.apsbatch 文件归用户所有，发布时排除。
+源码位于 E:\AIPointStabilizer，部署副本位于 E:\Apps\AIPointStabilizer-0.11.0。只在源码目录修改代码，工作区的 dist 是可重建产物。部署副本独立于源码，不会随着 git pull 自动改变。当前用户的模型缓存在 %LOCALAPPDATA%\AIPointStabilizer。视频及 .aipoint、.aps、.apsbatch 文件归用户所有，发布时排除。
 
 在 PowerShell 中执行下列命令，首次配置按 README 创建虚拟环境。避免使用全局 Python 中的多份 OpenCV。
 
@@ -117,3 +118,9 @@ git status --short
 - subjects.py 与 mobile/src/Subjects.java 生成本地候选框。boxtrack.py 与 mobile/src/Product.java 管理框内特征、短时遮挡与尺寸。桌面跟踪表的前五列兼容旧工程，框选另有水平和垂直框尺寸比例。更新预览时保留五列数据的回退路径。安卓中心数组附加两个比例及质量值。
 - 桌面主要操作在左右侧栏，检查 1080×655 和 1360×808、两个主题与两个页签。图标使用透明蒙版，安卓图标按钮按内容宽度居中。检查小框拒绝、双向追踪、切换素材、裁剪和回读工程。不得上传样片或用户配置。
 - 运行 python -m unittest discover，然后执行 build.ps1、installer/build.ps1。安装版和便携版来自同一 ZIP。Android 的本机检查见 mobile/test/run.ps1。修改界面后运行浏览器回归，测试局域网主体候选、触摸取消与批量提交。
+
+## 0.11.0 工程及跟踪回归
+
+- 用公开标注序列运行 .venv\Scripts\python benchmark_tracking.py sample.avi groundtruth.txt，标注从视频第一帧开始，每行四个矩形值或八个四边形坐标，逗号分隔。默认检查前 105 帧。不要混用已截取的标注与整条视频。分组、误差和限制见 docs/validation-0.11.0.md。
+- .aipoint 仅在 Windows 当前账户下回读。保留 .aps 和 .apsbatch 的兼容性，测试截断工程、缺失源文件和开关状态。不要外发原片、工程或带绝对路径的剪辑交换包。
+- 用 test_delivery.py 检查不同裁剪、读缓存、独立导出、错误隔离、取消保留旧文件、静音和带声时间线。FFmpeg 可用预设由 formats.py 探测。测试交换格式要分别说明结构验证和目标软件导入验证。

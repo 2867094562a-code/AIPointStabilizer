@@ -11,6 +11,7 @@ dist/
 scratch/
 *.aps
 *.apsbatch
+*.aipoint
 *.p12
 *.jks
 *.keystore

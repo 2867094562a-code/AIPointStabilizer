@@ -96,6 +96,7 @@ class Studio:
         self.timeline.bind("<ButtonRelease-1>", self.up)
         self.timeline.bind("<Button-3>", self.reset_lane)
         ui.timeline_tools(self, r)
+        self.sync_lanes()
         r.bind("[", lambda _: self.trim(True))
         r.bind("]", lambda _: self.trim(False))
         r.after(15, self.pump)
@@ -225,12 +226,38 @@ class Studio:
         self.last_buffer = -1
         self.was_ready = False
 
+    def toggle_lane(self, key):
+        if not self.cut or self.busy:
+            self.lane_options[key].set((self.cut or {}).get(key, True))
+            return
+        self.cut[key] = self.lane_options[key].get()
+        self.retime_now()
+        self.note("隐藏轨道仅收起界面 · 停用效果会同步到预览和导出，设置仍保留")
+
+    def sync_lanes(self):
+        d = self.cut or {}
+        for k, v in self.lane_options.items():
+            v.set(d.get(k, True))
+        flags = (d.get("show_beats", True), d.get("show_speed", True))
+        if flags != getattr(self, "shown_lanes", (True, True)):
+            for b in self.optional_tools.values():
+                b.pack_forget()
+            for title, b in self.optional_tools.items():
+                if flags[1 if title == "常速" else 0]:
+                    b.pack(side="left", padx=6)
+        self.shown_lanes = flags
+        self.speed_y = 118 if flags[0] else 76
+        self.motion_y = self.speed_y + (57 if flags[1] else 0)
+        self.timeline.config(height=self.motion_y + 27)
+
     def clock_update(self):
         if not self.cut:
             return
         d = self.cut
         d.setdefault("method", "RIFE" if d.get("neural") else "光流")
         d.setdefault("hero", (d["start"] + d["end"]) / 2)
+        self.sync_lanes()
+        d = retime.effective(d)
         self.dst, self.src = retime.clock(d["start"], d["end"], d["speeds"])
         self.dur_label.config(text="输出  " + stamp(self.dst[-1]))
         for name, b in self.method_buttons.items():
@@ -243,7 +270,7 @@ class Studio:
         return self.cut.get("method", "光流")
 
     def change_method(self, method):
-        if not self.path:
+        if not self.path or self.busy:
             return
         self.cut.update(method=method, neural=method == "RIFE")
         self.retime_now()
@@ -256,7 +283,7 @@ class Studio:
         )
 
     def trim(self, left):
-        if not self.path:
+        if not self.path or self.busy:
             return
         d = self.cut
         gap = 1 / self.fps
@@ -275,8 +302,9 @@ class Studio:
         self.refresh_library()
 
     def reset_speed(self):
-        if not self.path:
+        if not self.path or self.busy:
             return
+        self.cut.pop("pre_beat", None)
         self.cut["speeds"] = [1.0] * 5
         self.retime_now()
 
@@ -301,9 +329,13 @@ class Studio:
             self.set_music(path)
 
     def set_music(self, path):
-        if not self.path:
+        if not self.path or self.busy:
             return
-        self.cut.update(music=path, sound=not bool(path))
+        if not self.cut.get("music"):
+            self.cut["original_sound"] = self.cut.get("sound", True)
+        if not path and "pre_beat" in self.cut:
+            self.cut["speeds"] = self.cut.pop("pre_beat")
+        self.cut.update(music=path, sound=not bool(path), beats_on=True)
         self.media.request_audio(path)
         self.retime_now()
         self.note(
@@ -313,9 +345,12 @@ class Studio:
         )
 
     def align(self):
-        if not self.path:
+        if not self.path or self.busy:
             return
         d = self.cut
+        if not d.get("speed_on", True) or not d.get("beats_on", True):
+            self.note("请先在「轨道」中启用曲线变速和配乐卡点")
+            return
         if not d.get("music"):
             self.set_music(rhythm.DEMO)
         beats = self.getbeats()
@@ -325,6 +360,7 @@ class Studio:
         if not d["start"] < d["hero"] < d["end"]:
             d["hero"] = (d["start"] + d["end"]) / 2
         v, t, g = rhythm.align(d["start"], d["end"], d["hero"], d["speeds"], beats)
+        d.setdefault("pre_beat", d["speeds"].copy())
         d["speeds"] = v
         self.retime_now()
         self.note(
@@ -332,7 +368,7 @@ class Studio:
         )
 
     def getbeats(self):
-        path = self.cut.get("music")
+        path = retime.effective(self.cut).get("music")
         if path == rhythm.DEMO:
             return rhythm.detect(path, self.dst[-1] + 1)
         return self.media.beats.get(path, [])
@@ -348,7 +384,7 @@ class Studio:
             return
         if at is not None:
             self.render_at = at
-        d = self.cut
+        d = retime.effective(self.cut)
         self.playing = playing
         self.pb.set(icon="pause" if playing else "play")
         self.media.submit(
@@ -457,7 +493,7 @@ class Studio:
             self.note(msg)
         if not self.cut:
             return
-        key = self.cut.get("music") or self.path
+        key = retime.effective(self.cut).get("music") or self.path
         state = (key, len(m.peaks.get(key, ())), len(m.beats.get(key, ())))
         if state != self.wave_id:
             self.wave_id = state
@@ -531,15 +567,19 @@ class Studio:
             return
         x = self.xat(self.i / self.fps)
         if self.curve_lane:
-            c.create_line(x, 10, x, 115, fill=FG, width=2, tags="head")
-            c.create_line(x, 175, x, 200, fill=FG, width=2, tags="head")
+            c.create_line(x, 10, x, self.speed_y - 3, fill=FG, width=2, tags="head")
+            c.create_line(
+                x, self.motion_y, x, self.motion_y + 25, fill=FG, width=2, tags="head"
+            )
             a, b = self.curve_lane
             t = self.i / self.fps
             if self.cut["start"] <= t < self.cut["end"]:
                 cx = np.interp(t, [self.cut["start"], self.cut["end"]], [a, b])
-                c.create_line(cx, 118, cx, 171, fill=DIM, tags="head")
+                c.create_line(
+                    cx, self.speed_y, cx, self.speed_y + 53, fill=DIM, tags="head"
+                )
         else:
-            c.create_line(x, 10, x, 200, fill=FG, width=2, tags="head")
+            c.create_line(x, 10, x, self.motion_y + 25, fill=FG, width=2, tags="head")
         c.tag_raise("rate")
         c.create_polygon(
             x - 6, 1, x + 6, 1, x + 6, 10, x, 17, x - 6, 10, fill=FG, tags="head"
@@ -564,12 +604,14 @@ class Studio:
         w = W - left - 17
         self.lane = left, w
         self.curve_lane = None
+        beats, speed = self.shown_lanes
+        self.nodes = []
         if self.path and self.cut:
-            d = self.cut
+            d = retime.effective(self.cut)
             a, b = d["start"], d["end"]
             x1, x2 = self.xat(a), self.xat(b)
             # Give all five handles their own hit area even on very short trims.
-            if x2 - x1 < 224:
+            if speed and x2 - x1 < 224:
                 self.curve_lane = (left + 24, left + w - 24)
 
         def txt(x, y, s, col=DIM, font="Microsoft YaHei UI", a="w", size=9):
@@ -580,14 +622,22 @@ class Studio:
         for y, h, title, glyph, col in [
             (26, 46, "视频轨道", "film", FG),
             (76, 38, "音乐卡点", "music", BLUE),
-            (118, 53, "曲线变速", "curve", BLUE),
-            (175, 25, "运动轨迹", "beats", DIM),
+            (self.speed_y, 53, "曲线变速", "curve", BLUE),
+            (self.motion_y, 25, "运动轨迹", "beats", DIM),
         ]:
+            if (glyph == "curve" and not speed) or (glyph == "music" and not beats):
+                continue
+            if self.cut and (
+                (glyph == "curve" and not self.cut.get("speed_on", True))
+                or (glyph == "music" and not self.cut.get("beats_on", True))
+            ):
+                title = "变速已关" if glyph == "curve" else "卡点已关"
+                col = DIM
             ui.rounded(c, left, y, w, h, 6, ui.INK)
             c.create_image(25, y + h / 2, image=ui.symbol(c, glyph, col, PANEL, 18))
             if title == "曲线变速" and self.curve_lane:
-                txt(43, 134, title, FG, size=-13)
-                txt(43, 155, "局部放大", BLUE, size=-11)
+                txt(43, y + 16, title, FG, size=-13)
+                txt(43, y + 37, "局部放大", BLUE, size=-11)
             else:
                 txt(43, y + h / 2, title, FG, size=-13)
         if not self.path or not self.cut:
@@ -637,78 +687,95 @@ class Studio:
         for x in (x1, x2):
             c.create_rectangle(x - 3, 26, x + 3, 72, fill=ACC, outline="")
             c.create_line(x, 39, x, 59, fill="white")
-        music = d.get("music")
-        peak = self.media.peaks.get(music or self.path)
-        if peak is not None and len(peak):
-            xs = np.arange(x1, x2, 2)
-            st = a + (xs - x1) * (b - a) / max(1e-9, x2 - x1)
-            tt = np.interp(st, self.src, self.dst) if music else st
-            ids = (tt * 100).astype(int)
-            if music == rhythm.DEMO:
-                ids %= len(peak)
-            vals = (
-                np.where(ids < len(peak), peak[np.minimum(ids, len(peak) - 1)], 0) * 16
-            )
-            if len(xs) > 2:
-                c.create_polygon(
-                    *np.c_[
-                        np.r_[xs, xs[::-1]], np.r_[95 - vals, 95 + vals[::-1]]
-                    ].flatten(),
-                    fill="#349bfa",
-                    outline="",
+        if beats:
+            music = d.get("music")
+            peak = self.media.peaks.get(music or self.path)
+            if peak is not None and len(peak):
+                xs = np.arange(x1, x2, 2)
+                st = a + (xs - x1) * (b - a) / max(1e-9, x2 - x1)
+                tt = np.interp(st, self.src, self.dst) if music else st
+                ids = (tt * 100).astype(int)
+                if music == rhythm.DEMO:
+                    ids %= len(peak)
+                vals = (
+                    np.where(ids < len(peak), peak[np.minimum(ids, len(peak) - 1)], 0)
+                    * 16
                 )
-        for t in self.getbeats():
-            if t > self.dst[-1]:
-                break
-            x = self.xat(np.interp(t, self.dst, self.src))
+                if len(xs) > 2:
+                    c.create_polygon(
+                        *np.c_[
+                            np.r_[xs, xs[::-1]], np.r_[95 - vals, 95 + vals[::-1]]
+                        ].flatten(),
+                        fill="#349bfa",
+                        outline="",
+                    )
+            for t in self.getbeats():
+                if t > self.dst[-1]:
+                    break
+                x = self.xat(np.interp(t, self.dst, self.src))
+                c.create_line(
+                    x,
+                    77,
+                    x,
+                    114 if self.curve_lane or not speed else 169,
+                    fill="#606065",
+                    dash=(3, 3),
+                )
+                c.create_polygon(x - 3, 77, x + 3, 77, x, 83, fill=FG)
+            hx = self.xat(d.get("hero", (a + b) / 2))
             c.create_line(
-                x, 77, x, 114 if self.curve_lane else 169, fill="#606065", dash=(3, 3)
+                hx,
+                73,
+                hx,
+                114 if self.curve_lane or not speed else 172,
+                fill="#ffbe62",
+                width=2,
             )
-            c.create_polygon(x - 3, 77, x + 3, 77, x, 83, fill=FG)
-        hx = self.xat(d.get("hero", (a + b) / 2))
-        c.create_line(
-            hx, 73, hx, 114 if self.curve_lane else 172, fill="#ffbe62", width=2
-        )
-        c.create_polygon(hx, 77, hx + 6, 84, hx, 91, hx - 6, 84, fill="#ffbe62")
-        if self.curve_lane:
-            x1, x2 = self.curve_lane
-        t = np.linspace(0, 1, 180)
+            c.create_polygon(hx, 77, hx + 6, 84, hx, 91, hx - 6, 84, fill="#ffbe62")
+        if speed:
+            if self.curve_lane:
+                x1, x2 = self.curve_lane
+            t = np.linspace(0, 1, 180)
 
-        def y(v):
-            return 165 - 26 * (v - 0.5)
+            def y(v):
+                return self.speed_y + 47 - 26 * (v - 0.5)
 
-        c.create_line(x1, y(1), x2, y(1), fill="#3b3d49", dash=(4, 4))
-        c.create_line(
-            *np.c_[x1 + t * (x2 - x1), y(retime.speed_at(t, d["speeds"]))].flatten(),
-            fill=BLUE,
-            width=2,
-            smooth=True,
-        )
-        self.nodes = []
-        for i, v in enumerate(d["speeds"]):
-            x = x1 + i * (x2 - x1) / 4
-            h = y(v)
-            self.nodes.append((x, h))
-            c.create_oval(x - 5, h - 5, x + 5, h + 5, outline=BLUE, fill=FG, width=1.5)
-            label_x = max(left + 20, min(x, left + w - 20))
-            label_y = h - 14 if h > 144 else h + 14
-            c.create_rectangle(
-                label_x - 18,
-                label_y - 7,
-                label_x + 18,
-                label_y + 7,
-                fill=ui.INK,
-                outline="",
-                tags="rate",
+            c.create_line(x1, y(1), x2, y(1), fill="#3b3d49", dash=(4, 4))
+            c.create_line(
+                *np.c_[
+                    x1 + t * (x2 - x1), y(retime.speed_at(t, d["speeds"]))
+                ].flatten(),
+                fill=BLUE,
+                width=2,
+                smooth=True,
             )
-            c.create_text(
-                label_x,
-                label_y,
-                text=f"{v:.2f}×",
-                font=("Consolas", -12),
-                fill=BLUE if self.handle == i else FG,
-                tags="rate",
-            )
+            self.nodes = []
+            for i, v in enumerate(d["speeds"]):
+                x = x1 + i * (x2 - x1) / 4
+                h = y(v)
+                self.nodes.append((x, h))
+                c.create_oval(
+                    x - 5, h - 5, x + 5, h + 5, outline=BLUE, fill=FG, width=1.5
+                )
+                label_x = max(left + 20, min(x, left + w - 20))
+                label_y = h - 14 if h > self.speed_y + 26 else h + 14
+                c.create_rectangle(
+                    label_x - 18,
+                    label_y - 7,
+                    label_x + 18,
+                    label_y + 7,
+                    fill=ui.INK,
+                    outline="",
+                    tags="rate",
+                )
+                c.create_text(
+                    label_x,
+                    label_y,
+                    text=f"{v:.2f}×",
+                    font=("Consolas", -12),
+                    fill=BLUE if self.handle == i else FG,
+                    tags="rate",
+                )
         if self.rows is not None and len(self.rows) > 1:
             ids = np.linspace(0, len(self.rows) - 1, min(w, len(self.rows))).astype(int)
             for j, col in enumerate((GREEN, BLUE)):
@@ -717,7 +784,7 @@ class Studio:
                 c.create_line(
                     *np.c_[
                         np.linspace(left, left + w, len(val)),
-                        187 - val * 10 / max(1, np.max(abs(val))),
+                        self.motion_y + 12 - val * 10 / max(1, np.max(abs(val))),
                     ].flatten(),
                     fill=col,
                 )
@@ -726,7 +793,17 @@ class Studio:
                 if not lo <= k < hi:
                     continue
                 x = self.xat(k / self.fps)
-                c.create_polygon(x, 181, x + 5, 187, x, 193, x - 5, 187, fill="#ffcb69")
+                c.create_polygon(
+                    x,
+                    self.motion_y + 6,
+                    x + 5,
+                    self.motion_y + 12,
+                    x,
+                    self.motion_y + 18,
+                    x - 5,
+                    self.motion_y + 12,
+                    fill="#ffcb69",
+                )
             for x in (
                 np.flatnonzero(
                     (self.adjusted[ids, 4] < 0.35) & (ids >= lo) & (ids < hi)
@@ -735,24 +812,28 @@ class Studio:
                 / len(ids)
                 + left
             ):
-                c.create_line(x, 175, x, 179, fill="#ff8060")
+                c.create_line(x, self.motion_y, x, self.motion_y + 4, fill="#ff8060")
         self.playhead()
 
     def down(self, ev):
         if not self.path or self.busy:
             return
-        if not getattr(self, "nodes", None) or self.timeline.winfo_width() < 240:
+        if not hasattr(self, "lane") or self.timeline.winfo_width() < 240:
             return
         handle = "seek"
         self.grab_dx = 0
-        if 118 <= ev.y <= 172:
+        if self.shown_lanes[1] and self.speed_y <= ev.y <= self.speed_y + 53:
+            if not self.nodes or not self.cut.get("speed_on", True):
+                return
             handle = min(range(5), key=lambda i: abs(self.nodes[i][0] - ev.x))
             x, y = self.nodes[handle]
             if abs(ev.x - x) > 12 or abs(ev.y - y) > 12:
                 return
             self.grab_y = ev.y
-            self.grab_rate = self.cut["speeds"][handle]
-        elif 75 <= ev.y <= 114:
+            self.grab_rate = retime.effective(self.cut)["speeds"][handle]
+        elif self.shown_lanes[0] and 75 <= ev.y <= 114:
+            if not self.cut.get("beats_on", True):
+                return
             handle = "hero"
         elif 24 <= ev.y <= 74:
             edge = min(
@@ -775,6 +856,9 @@ class Studio:
         t = self.sec(ev.x - self.grab_dx)
         if isinstance(self.handle, int):
             dy = self.grab_y - ev.y
+            if not d.get("beats_on", True) and "pre_beat" in d:
+                d["speeds"] = d["pre_beat"].copy()
+            d.pop("pre_beat", None)
             d["speeds"][self.handle] = (
                 round(float(np.clip(self.grab_rate + dy / 26, 0.5, 2)), 2)
                 if dy
@@ -820,11 +904,15 @@ class Studio:
             self.request(True)
 
     def reset_lane(self, ev):
-        if not self.path:
+        if not self.path or self.busy:
             return
-        if 118 <= ev.y <= 172:
+        if self.shown_lanes[1] and self.speed_y <= ev.y <= self.speed_y + 53:
+            if not self.nodes or not self.cut.get("speed_on", True):
+                return
             self.reset_speed()
-        elif 75 <= ev.y <= 114:
+        elif self.shown_lanes[0] and 75 <= ev.y <= 114:
+            if not self.cut.get("beats_on", True):
+                return
             self.align()
-        else:
+        elif 24 <= ev.y <= 74:
             self.trim(None)

@@ -1,8 +1,7 @@
 """Lightweight in-memory per-clip decisions. No decoded videos in the batch list."""
 
-import json
+import projects
 import math
-import tempfile
 import tkinter as tk
 from copy import deepcopy
 from pathlib import Path
@@ -29,6 +28,8 @@ def problem(d):
         return "片段太短"
     if d["mode"] and not (d["points"] if d["mode"] in (1, 2) else d["box"]):
         return "待选目标"
+    if d["mode"] == 2 and len(d["points"]) < 2:
+        return "多点至少选两个点"
     if d["mode"] and not start <= d["anchor"] < end:
         return "目标在片段外"
     return ""
@@ -119,32 +120,22 @@ def save_project(a):
     if a.busy or not a.path:
         return
     path = fd.asksaveasfilename(
-        parent=a.r, defaultextension=".apsbatch", filetypes=[("整批工程", "*.apsbatch")]
+        parent=a.r,
+        defaultextension=projects.EXT,
+        title="保存整批工程 · 限本机当前 Windows 账户",
+        filetypes=[("AI Point 工程", "*.aipoint")],
     )
     if not path:
         return
     remember(a)
     project = dict(version=1, active=a.path, clips=[a.clips[p] for p in a.paths])
-    tmp = None
     try:
-        with tempfile.NamedTemporaryFile(
-            mode="w", encoding="utf8", dir=Path(path).parent, delete=False
-        ) as f:
-            tmp = Path(f.name)
-            json.dump(
-                project,
-                f,
-                ensure_ascii=False,
-                allow_nan=False,
-                default=lambda x: x.tolist(),
-            )
-        tmp.replace(path)
-        a.note(f"已保存整批工程 · {len(a.paths)} 条素材")
+        projects.write(path, project)
+        a.note(
+            f"已保存 {len(a.paths)} 条素材 · 仅本机当前 Windows 账户可打开，请保留原片及配乐"
+        )
     except Exception as ex:
         mb.showerror("无法保存工程", str(ex), parent=a.r)
-    finally:
-        if tmp:
-            tmp.unlink(missing_ok=True)
 
 
 def thumbnail(path, w, h):
@@ -170,13 +161,28 @@ def validate(d, settings):
     if not (
         0 <= cut["start"] < cut["end"] <= n / fps + 0.001
         and len(cut["speeds"]) == 5
-        and all(math.isfinite(x) and x > 0 for x in cut["speeds"])
+        and all(math.isfinite(x) and 0.5 <= x <= 2 for x in cut["speeds"])
         and d["mode"] in range(len(MODES))
         and d["width"] in QUALITY
         and 0 <= d["anchor"] < n
         and set(d["settings"]) == set(settings)
-        and all(len(p) == 2 for p in d["points"])
-        and (d["box"] is None or len(d["box"]) == 4)
+        and all(len(p) == 2 and all(0 <= v <= 1 for v in p) for p in d["points"])
+        and (
+            "pre_beat" not in cut
+            or (
+                len(cut["pre_beat"]) == 5
+                and all(0.5 <= v <= 2 for v in cut["pre_beat"])
+            )
+        )
+        and (
+            d["box"] is None
+            or (
+                len(d["box"]) == 4
+                and min(d["box"]) >= 0
+                and min(d["box"][2:]) > 0
+                and all(d["box"][k] + d["box"][k + 2] <= 1.00001 for k in [0, 1])
+            )
+        )
     ):
         raise ValueError("工程参数无效 · " + path.name)
     d.setdefault("profile", "自定义")
@@ -351,7 +357,7 @@ def set_trim(items, head, tail):
         cut = d["cut"]
         end = d["n"] / d["fps"] - tail
         cut.update(start=head, end=end)
-        if not head < cut["hero"] < end:
+        if not head < cut.get("hero", head) < end:
             cut["hero"] = (head + end) / 2
 
 
@@ -382,29 +388,13 @@ def analyze(a, items):
         for index, d in enumerate(items):
             progress(index / len(items))
             path = d["path"]
-            span = bounds(d)
             a.jobs.put(
                 ("batch_title", f"{index + 1}/{len(items)} · {Path(path).name[:22]}")
             )
-            error = ""
-            output = None
-            try:
-                output = engine.track(
-                    path,
-                    d["points"],
-                    d["box"],
-                    lambda v: progress((index + v) / len(items)),
-                    width=d["width"],
-                    product=d["mode"] == 4,
-                    anchor=d["anchor"],
-                    span=span,
-                )
-            except InterruptedError:
-                raise
-            except Exception as ex:
-                error = str(ex)[:100]
-                failures.append(Path(path).name + " · " + error)
-            a.jobs.put(("clip_result", (path, span, d["width"], output, error)))
+            result = track_one(d, lambda v: progress((index + v) / len(items)))
+            if result[-1]:
+                failures.append(Path(path).name + " · " + result[-1])
+            a.jobs.put(("clip_result", result))
         return failures
 
     def done(failures):
@@ -417,6 +407,114 @@ def analyze(a, items):
     a.job(work, done)
 
 
+def track_one(d, progress):
+    span = bounds(d)
+    output = None
+    error = ""
+    try:
+        output = engine.track(
+            d["path"],
+            d["points"],
+            d["box"],
+            progress,
+            width=d["width"],
+            product=d["mode"] == 4,
+            anchor=d["anchor"],
+            span=span,
+        )
+    except InterruptedError:
+        raise
+    except Exception as ex:
+        error = str(ex)[:110] or "跟踪失败"
+    return d["path"], span, d["width"], output, error
+
+
+def end_guide(a):
+    a.box_queue = []
+    a.box_next.pack_forget()
+    a.batch_button.set(caption="批量稳定")
+    a.batch_button.config(width=209)
+
+
+def guide(a, window):
+    # Explicit conversion. Do not silently discard any analysed point/global work.
+    todo = [
+        p for p in a.paths if a.clips[p]["mode"] not in (3, 4) or problem(a.clips[p])
+    ]
+    if not todo:
+        mb.showinfo(
+            "框选完成",
+            "全部素材已有选框。双击可重新调整，或直接稳定并导出。",
+            parent=window,
+        )
+        return
+    if any(problem(a.clips[p]) == "片段太短" for p in todo):
+        mb.showwarning("无法框选", "请先调整过短的片段", parent=window)
+        return
+    if any(
+        a.clips[p]["mode"] in (1, 2) or a.clips[p]["rows"] is not None for p in todo
+    ):
+        if not mb.askyesno(
+            "切换到框选",
+            f"将重置 {len(todo)} 条待框选素材的旧目标、轨迹和手动修正。已有效框选的素材不变。继续吗？",
+            parent=window,
+        ):
+            return
+    for p in todo:
+        d = a.clips[p]
+        mode = 4 if d["mode"] == 4 else 3
+        d.update(
+            mode=mode,
+            points=[],
+            box=None,
+            anchor=bounds(d)[0],
+            rows=None,
+            keys={},
+            subject="",
+            span=None,
+            size=None,
+            used=None,
+            error="",
+        )
+        if mode == 3 and d["profile"] != "云台步行":
+            d["profile"] = "自定义"
+        d["settings"].update(lock=True, scale=True)
+        a.failures.pop(p, None)
+    if a.path in todo:
+        restore(a, a.clips[a.path])
+    window.destroy()
+    a.box_queue = todo
+    a.box_total = len(todo)
+    a.batch_button.config(width=58)
+    a.batch_button.set(caption="返回")
+    a.box_next.pack(side="right", padx=2)
+    advance_guide(a, first=True)
+
+
+def advance_guide(a, first=False):
+    if a.busy or not a.box_queue:
+        return
+    remember(a)
+    if not first and a.path == a.box_queue[0]:
+        if a.mode not in (3, 4) or problem(a.clips[a.path]):
+            a.note("请在保留段内完成框选，再点下一条")
+            return
+        a.box_queue.pop(0)
+    if not a.box_queue:
+        panel(a)
+        return
+    p = a.box_queue[0]
+    if p != a.path and not a.load(p):
+        end_guide(a)
+        return
+    a.seek_in()
+    a.show(0)
+    a.box_next.set(caption="保存并下一条" if len(a.box_queue) > 1 else "完成框选")
+    a.note(
+        f"框选 {a.box_total - len(a.box_queue) + 1}/{a.box_total} · 已定位入点，可在保留段任意帧拖框"
+    )
+
+
 def panel(a):
     if a.busy:
         return
@@ -424,19 +522,20 @@ def panel(a):
         a.load()
         return
     a.stop()
+    end_guide(a)
     remember(a)
     w = ui.popup(a.r, bg=ui.BG)
-    w.title("批量分析")
+    w.title("批量稳定")
     w.transient(a.r)
     w.grab_set()
-    w.geometry("730x480")
-    w.minsize(690, 410)
+    w.geometry("820x510")
+    w.minsize(800, 440)
 
     def row(h):
         return ui.row(w, h, padx=20)
 
     header = row(58)
-    ui.text(header, "批量分析", size=20, bold=True)
+    ui.text(header, "批量稳定", size=20, bold=True)
     ui.action(
         header,
         "＋ 导入素材",
@@ -447,7 +546,7 @@ def panel(a):
     )
     ui.text(
         row(28),
-        "先统一裁去片头和片尾，双击素材逐条选点。全局模式无需选点，同一素材可随时返回调整。",
+        "① 统一裁剪　　② 逐条框选，或双击单独设置跟踪方式　　③ 稳定并导出",
         ui.DIM,
         13,
     )
@@ -497,6 +596,7 @@ def panel(a):
     ops = row(58)
 
     def refresh():
+        keep = listing.curselection() or (a.paths.index(a.path),)
         listing.delete(0, "end")
         for i, p in enumerate(a.paths):
             d = a.clips[p]
@@ -512,8 +612,9 @@ def panel(a):
                 listing.itemconfig(i, fg=ui.GOLD)
             elif current(d):
                 listing.itemconfig(i, fg=ui.GREEN)
-        listing.selection_set(a.paths.index(a.path))
-        listing.see(a.paths.index(a.path))
+        for i in keep:
+            listing.selection_set(i)
+        listing.see(keep[0])
         msg.config(
             text=f"{len(a.paths)} 条素材   ·   按 Ctrl 多选，统一裁剪以原片为准。分析结果保留在素材库，退出前请保存工程。"
         )
@@ -542,12 +643,13 @@ def panel(a):
         d = selected()[0]
         w.destroy()
         if d["path"] != a.path:
-            a.load(d["path"])
+            if not a.load(d["path"]):
+                return
         a.seek_in()
         a.show(0)
         a.note("定位到片段入点 · 选择跟踪方式，完成标记后切换下一条")
 
-    def start(all_items):
+    def start(all_items, export=False):
         items = [a.clips[p] for p in a.paths] if all_items else selected()
         if not items:
             return
@@ -559,6 +661,11 @@ def panel(a):
                 listing.see(i)
                 msg.config(text=f"第 {i + 1} 条 · {problem(d)}，请双击该素材调整。")
                 return
+        if export:
+            import delivery
+
+            delivery.dialog(a, items, batch_mode=True, parent=w)
+            return
         todo = [d for d in items if not current(d) or d.get("error")]
         if not todo:
             if not mb.askyesno(
@@ -589,8 +696,52 @@ def panel(a):
         "right",
         kind="quiet",
     )
-    ui.action(ops, "定位选点", edit, 106, kind="accent")
-    ui.action(ops, "全部分析", lambda: start(True), 128, "right", kind="primary")
-    ui.action(ops, "分析选中", lambda: start(False), 108, "right", kind="quiet")
+
+    def gimbal():
+        from presets import PROFILES
+
+        for p in a.paths:
+            d = a.clips[p]
+            if d["mode"] == 4:
+                continue
+            d["profile"] = "云台步行"
+            d["settings"].update(
+                dict(
+                    zip(
+                        (
+                            "strength",
+                            "smooth",
+                            "keep",
+                            "zoom",
+                            "lock",
+                            "rotate",
+                            "scale",
+                        ),
+                        PROFILES["云台步行"],
+                    )
+                )
+            )
+            d["settings"].update(lock=bool(d["mode"]), crop=True)
+        restore(a, a.clips[a.path])
+        refresh()
+        msg.config(
+            text="已应用云台步行 · 全局保留横移，选点和框选锁定位置。商品模式沿用原预设。"
+        )
+
+    ui.action(ops, "逐条框选", lambda: guide(a, w), 112, kind="accent")
+    ui.action(
+        ops,
+        "整批云台步行",
+        gimbal,
+        116,
+        kind="quiet",
+        tip="对所有非商品素材应用云台步行参数，保留已选目标和轨迹",
+    )
+    ui.action(ops, "全部分析", lambda: start(True), 96, kind="quiet")
+    ui.action(ops, "分析选中", lambda: start(False), 96, kind="quiet")
+    ui.action(
+        ops, "全部稳定并导出", lambda: start(True, True), 150, "right", kind="primary"
+    )
+    ui.action(ops, "导出选中", lambda: start(False, True), 100, "right", kind="quiet")
     listing.bind("<Double-Button-1>", edit)
     refresh()

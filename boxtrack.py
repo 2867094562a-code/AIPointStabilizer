@@ -83,6 +83,12 @@ class ColorAnchor:
             24, (0.02 if self.cap else 0.055) * w * h
         ):
             return
+        # A color as common outside the box is not a subject landmark.
+        surrounding = max(1, n * m - h * w)
+        if self.mask(
+            ring, self.hue, self.threshold
+        ).sum() / surrounding > 0.76 * self.mass / (w * h):
+            return
         self.offset = pt + [x, y] - center
         self.ellipse = self.cap or (self.ref[0] > 1.45 * self.ref[1] and w > 1.28 * h)
         self.active = True
@@ -161,12 +167,93 @@ class BoxTracker:
         self.pattern = cv.getRectSubPix(gray, self.pattern_size, tuple(center))
         self.texture = self.pattern.std() > 9
         self.age = 0
+        self.background = gray
+        self.initial = center.copy()
+        self.foreground_age = 0
+        self.still_frames = 0
+        self.bright = None
+        if max(wh) < 38 and min(wh) >= 10:
+            patch = cv.getRectSubPix(
+                gray, tuple(np.rint(wh).astype(int)), tuple(center)
+            )
+            background = cv.getRectSubPix(
+                gray, tuple(np.rint(wh * 2).astype(int)), tuple(center)
+            )
+            if np.percentile(patch, 94) > np.median(background) + 48:
+                threshold = max(186, float(np.percentile(patch, 99)) * 0.86)
+                yy, xx = np.nonzero(patch > threshold)
+                if (
+                    len(xx) >= 3
+                    and (background > threshold).mean() < 0.5 * len(xx) / patch.size
+                ):
+                    self.bright = threshold
+                    self.glint = (
+                        np.array([xx.mean(), yy.mean()])
+                        - (np.array(patch.shape[::-1]) - 1) / 2
+                    )
+        self.last_vit = self.center.copy()
+        self.vit_streak = 0
+
+    def moving_object(self, gray, pred):
+        # Fixed camera: when a subject leaves its original patch, prefer
+        # moving pixels to flowers, netting or other detailed static clutter.
+        if np.prod(self.base) > 0.085 * gray.size:
+            return None
+        drift = cv.absdiff(self.background[::6, ::6], gray[::6, ::6])
+        still = np.median(drift) <= 5 and np.mean(drift > 25) < 0.155
+        self.still_frames = self.still_frames + 1 if still else 0
+        if self.still_frames < 12 and self.bright is None:
+            return None
+        wh = self.base
+        radius = 4.5 if max(wh) < 40 else 3.2
+        x, y, w, h = clipped_rect(pred, wh * radius, gray.shape)
+        original = self.background[y : y + h, x : x + w]
+        current = gray[y : y + h, x : x + w]
+        if self.bright is not None:
+            pixels = (current > self.bright).astype(np.uint8)
+            n, ids, stats, centers = cv.connectedComponentsWithStats(pixels)
+            if n <= 1:
+                return None
+            gap = np.linalg.norm((centers[1:] + [x, y] - pred) / wh, axis=1)
+            areas = stats[1:, 4] / np.prod(wh)
+            valid = (
+                (areas > 0.012)
+                & (areas < 0.72)
+                & (gap < 0.85)
+                & (stats[1:, 2] < 1.3 * wh[0])
+                & (stats[1:, 3] < 1.3 * wh[1])
+            )
+            if valid.any():
+                score = np.minimum(areas, 0.20) / (1 + gap**2 * 8)
+                return centers[1 + np.argmax(valid * score)] + [x, y] - self.glint
+            return None
+        change = (cv.absdiff(current, original) > 28).astype(np.uint8)
+        u, v, a, b = clipped_rect(self.initial - [x, y], wh * 1.03, change.shape)
+        change[v : v + b, u : u + a] = 0
+        k = max(3, int(min(wh) * 0.04) * 2 + 1)
+        mask = cv.morphologyEx(change, cv.MORPH_CLOSE, np.ones((k, k), np.uint8))
+        n, ids, stats, centers = cv.connectedComponentsWithStats(mask)
+        if n <= 1:
+            return None
+        dist = np.linalg.norm((centers[1:] + [x, y] - pred) / wh, axis=1)
+        areas = stats[1:, cv.CC_STAT_AREA] / np.prod(wh)
+        weights = np.minimum(areas, 0.65) / (1 + dist**2 * 6)
+        valid = (areas > 0.038) & (areas < 1.35) & (dist < 1.55)
+        if not valid.any():
+            return None
+        i = np.argmax(weights * valid) + 1
+        pt = centers[i] + [x, y]
+        if np.linalg.norm((pt - self.initial) / wh) < 0.82:
+            return None
+        return pt
 
     def template(self, g, pred):
         if not self.texture:
             return None
         w, h = self.pattern_size
-        radius = (0.38 + min(1.0, self.lost * 0.08)) * self.base
+        radius = (
+            (1.15 if max(self.base) < 36 else 0.38) + min(1.0, self.lost * 0.08)
+        ) * self.base
         x, y, sw, sh = clipped_rect(pred, [w, h] + 2 * radius, g.shape)
         if sw < w or sh < h:
             return None
@@ -174,7 +261,7 @@ class BoxTracker:
             g[y : y + sh, x : x + sw], self.pattern, cv.TM_CCOEFF_NORMED
         )
         _, peak, _, pos = cv.minMaxLoc(corr)
-        if peak < 0.73:
+        if peak < (0.62 if max(self.base) < 36 else 0.73):
             return None
         return np.array(pos) + [x, y] + (np.array([w, h]) - 1) * 0.5
 
@@ -192,21 +279,36 @@ class BoxTracker:
         color = self.mark.find(frame, pred, self.lost)
         # Never accept a transformer jump purely on its confidence score.
         vit = None
+        confidence = 0
         if self.vit is not None:
             try:
                 ok, r = self.vit.update(frame)
                 if ok and min(r[2:]) > 2:
-                    ratio = np.array(r[2:]) / self.size
-                    pos = np.array(r[:2]) + np.array(r[2:]) * 0.5
-                    if (
-                        min(ratio) > 0.57
-                        and max(ratio) < 1.72
-                        and np.linalg.norm((pos - pred) / self.size) < 0.24
+                    wh = np.array(r[2:])
+                    ratio = wh / self.base
+                    pos = np.array(r[:2]) + wh * 0.5
+                    confidence = self.vit.getTrackingScore()
+                    speed = np.linalg.norm(pos - self.last_vit) / np.linalg.norm(
+                        self.base
+                    )
+                    self.last_vit = pos
+                    consistent = (
+                        speed < 0.65
+                        and 0.26 < min(ratio)
+                        and max(ratio) < 2.8
+                        and confidence >= 0.26
+                    )
+                    self.vit_streak = self.vit_streak + 1 if consistent else 0
+                    gap = np.linalg.norm((pos - pred) / self.base)
+                    if consistent and (
+                        gap < 0.55 or (self.vit_streak >= 3 and gap < 5)
                     ):
                         vit = pos
-            except cv.error:
+                else:
+                    self.vit_streak = 0
+            except (cv.error, AttributeError):
                 self.vit = None
-        center = pred
+        center = pred.copy()
         ratio = None
         if color is not None:
             mid, ratio = color
@@ -232,11 +334,63 @@ class BoxTracker:
                 if vit is not None:
                     center += 0.045 * (vit - pred)
             elif vit is not None and not self.lost and not self.mark.active:
-                center = pred + 0.28 * (vit - pred)
+                center = pred.copy() + 0.28 * (vit - pred)
                 quality = 0.42
             else:
                 quality = 0.14
                 center = prev + self.velocity * 0.72
+        if vit is not None and not (self.mark.active and self.mark.cap):
+            jump = np.linalg.norm((vit - center) / self.base)
+            if quality < 0.35:
+                center = vit
+                quality = max(0.38, confidence)
+            elif (
+                self.vit_streak >= 2
+                and jump > 0.12
+                and (confidence > 0.36 or not support)
+            ):
+                center += 0.82 * (vit - center)
+            elif color is None and confidence > 0.52 and (not support or score < 0.68):
+                center += 0.12 * (vit - center)
+        if (
+            self.lost >= 2
+            and support
+            and count >= 7
+            and score > 0.65
+            and self.mark.active
+            and not self.mark.cap
+            and vit is not None
+        ):
+            center = 0.6 * vit + 0.4 * pred
+            quality = 0.4
+        moving = self.moving_object(gray, prev + self.velocity)
+        if moving is not None and not (self.mark.active and self.mark.cap):
+            distance = np.linalg.norm((moving - prev) / self.base)
+            gap = np.linalg.norm((center - moving) / self.base)
+            if (
+                gap > 0.15
+                or self.foreground_age
+                or quality < 0.35
+                or self.bright is not None
+            ):
+                if distance < 1.6 and (
+                    self.foreground_age
+                    or self.lost
+                    or gap > 0.28
+                    or quality < 0.35
+                    or self.bright is not None
+                ):
+                    self.foreground_age += 1
+                    center = moving
+                    quality = 0.68
+                    ratio = None
+                    support = False
+        elif self.bright is not None and self.foreground_age >= 3 and self.lost < 2:
+            center = prev + self.velocity * 0.94
+            quality = 0.14
+            support = False
+        else:
+            self.foreground_age = 0
         if quality >= 0.35:
             if self.lost:
                 self.velocity[:] = 0
@@ -272,7 +426,14 @@ def smooth_boxes(rows, corrections, fps):
         offset, (1, 17), max(1.2, min(3.5, 0.043 * fps)), borderType=cv.BORDER_REPLICATE
     )
     rows[:, :2] += smooth - offset
-    rows[:, :2] -= smooth[0]
+    # Pin the reference itself without adding its one-sided boundary
+    # error to every subsequent frame of a fast pan.
+    decay = (
+        np.exp(-np.arange(len(rows))[:, None] / max(1.0, 0.06 * fps))
+        if np.linalg.norm(smooth[0]) > 1.25
+        else 1.0
+    )
+    rows[:, :2] -= smooth[0] * decay
     for a, b in zip(good, good[1:]):
         if 1 < b - a <= max(3, fps * 0.4):
             rows[a + 1 : b, :4] = np.linspace(rows[a, :4], rows[b, :4], b - a + 1)[1:-1]

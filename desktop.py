@@ -705,8 +705,8 @@ def toolbar(app, root, menus):
         b.pack(side="left")
     action(
         top,
-        "导出视频",
-        app.export_timeline,
+        "导出",
+        app.deliver,
         114,
         "right",
         9,
@@ -782,9 +782,22 @@ def sidebar(app, parent):
         tip="添加一条或多条素材",
     )
     bottom = row(panel, 50, side="bottom")
-    action(
-        bottom, "批量分析", app.batch, 209, kind="quiet", height=38, radius=14
-    ).pack_configure(expand=True, fill="x")
+    app.batch_button = action(
+        bottom, "批量稳定", app.batch, 209, kind="quiet", height=38, radius=14
+    )
+    app.batch_button.pack_configure(expand=True, fill="x")
+    import batch
+
+    app.box_next = Action(
+        bottom,
+        "保存并下一条",
+        lambda: batch.advance_guide(app),
+        142,
+        kind="primary",
+        height=38,
+        radius=14,
+    )
+    app.box_queue = []
     app.library(panel)
     app.shelf.pack_configure(fill="both", expand=True, pady=5)
 
@@ -985,7 +998,7 @@ def inspector(app, parent, profiles, limits):
         [
             ("lock", "位置锁定", False),
             ("rotate", "旋转补偿", True),
-            ("scale", "缩放补偿", False),
+            ("scale", "Z 轴缩放", False),
             ("crop", "自动裁切", True),
         ]
     ):
@@ -1183,6 +1196,28 @@ def timeline_tools(app, r):
             music.winfo_rootx(), music.winfo_rooty() + music.winfo_height()
         )
 
+    choices = tk.Menu(top, tearoff=0, bg=PANEL, fg=FG)
+    app.lane_options = {}
+    for key, title in (
+        ("show_beats", "显示音乐卡点轨道"),
+        ("show_speed", "显示曲线变速轨道"),
+        ("beats_on", "启用配乐与卡点"),
+        ("speed_on", "启用曲线变速"),
+    ):
+        if key == "beats_on":
+            choices.add_separator()
+        value = app.lane_options[key] = tk.BooleanVar(value=True)
+        choices.add_checkbutton(
+            label=title, variable=value, command=lambda k=key: app.toggle_lane(k)
+        )
+
+    def show_options():
+        choices.tk_popup(
+            lanes.winfo_rootx(), lanes.winfo_rooty() + lanes.winfo_height()
+        )
+
+    lanes = action(top, "轨道 ▾", show_options, 74, kind="quiet", gap=4)
+    app.optional_tools = {}
     for title, width, cmd, icon in [
         ("入点  [", 65, lambda: app.trim(True), None),
         ("出点  ]", 65, lambda: app.trim(False), None),
@@ -1191,8 +1226,6 @@ def timeline_tools(app, r):
         ("配乐", 84, choose_music, "music"),
         ("一键卡点", 96, app.align, "beats"),
     ]:
-        if title in ("配乐", "常速"):
-            tk.Frame(top, width=1, height=19, bg=LINE).pack(side="left", padx=5)
         control = action(
             top,
             title,
@@ -1202,6 +1235,8 @@ def timeline_tools(app, r):
             gap=6,
             kind="accent" if title == "一键卡点" else "plain",
         )
+        if title in ("配乐", "一键卡点", "常速"):
+            app.optional_tools[title] = control
         if title == "配乐":
             music = control
     names = ["采样", "光流", "RIFE"]

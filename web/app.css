@@ -79,6 +79,8 @@ footer{text-align:center}
 
 #trim input{width:60px;border:0;border-radius:7px;background:#313134;color:white;padding:7px;font-size:14px}
 #trim{gap:7px;flex-wrap:wrap}#trim label{display:flex;gap:5px;align-items:center}#clips{max-width:75%;min-width:0}
+#library .meta{flex-wrap:wrap;gap:6px}
+#library #summary{flex:1 0 100%}
 #library{padding:0 8px 12px}#library button,#trimAll{padding:6px 9px;border-radius:8px;background:#153452;color:#73baff}
 
 /* Glass belongs to the controls. Keep the footage unfiltered. */
