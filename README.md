@@ -1,18 +1,18 @@
-# AI Point Stabilizer · Windows / Android 0.11.3 本机测试版
+# AI Point Stabilizer · Windows / Android 0.11.3 预发布版
 
 Windows 版使用 Tk、NumPy、OpenCV 和 ncnn，支持本地跟踪、剪辑和 60 fps 输出。无需安装 CUDA 或 PyTorch。另提供独立的 [Android 试用版](mobile/README.md)，支持缩略图时间轴、点按放大、按显示时间戳预览、商品框选跟踪、五点曲线变速、音乐卡点、可选的模型视觉建议及离线 RIFE 1080p60 短片导出。下文介绍 Windows 版。
 
 [![AI Point Stabilizer 0.10.2 宣传片封面，点击下载 50 秒视频](docs/promo-0.10.2.jpg)](https://github.com/2867094562a-code/AIPointStabilizer/releases/download/v0.10.2/AI-Point-Stabilizer-0.10.2-50s.mp4)
 
-**[下载 50 秒宣传片](https://github.com/2867094562a-code/AIPointStabilizer/releases/download/v0.10.2/AI-Point-Stabilizer-0.10.2-50s.mp4)**　·　[Windows 安装包](https://github.com/2867094562a-code/AIPointStabilizer/releases/download/v0.11.2/AI-Point-Setup-0.11.2-x64.exe)　·　[Windows 便携版](https://github.com/2867094562a-code/AIPointStabilizer/releases/download/v0.11.2/AIPointStabilizer-win64.zip)　·　[Android 测试 APK](https://github.com/2867094562a-code/AIPointStabilizer/releases/download/v0.11.2/AI-Point-0.11.2-test.apk)　·　[0.11.2 发布说明](https://github.com/2867094562a-code/AIPointStabilizer/releases/tag/v0.11.2)　·　[演示方法和素材来源](docs/promo-0.10.2.md)
+**[下载 50 秒宣传片](https://github.com/2867094562a-code/AIPointStabilizer/releases/download/v0.10.2/AI-Point-Stabilizer-0.10.2-50s.mp4)**　·　[Windows 安装包](https://github.com/2867094562a-code/AIPointStabilizer/releases/download/v0.11.3/AI-Point-Setup-0.11.3-x64.exe)　·　[Windows 便携版](https://github.com/2867094562a-code/AIPointStabilizer/releases/download/v0.11.3/AIPointStabilizer-win64.zip)　·　[Android 测试 APK](https://github.com/2867094562a-code/AIPointStabilizer/releases/download/v0.11.3/AI-Point-0.11.3-test.apk)　·　[0.11.3 发布说明](https://github.com/2867094562a-code/AIPointStabilizer/releases/tag/v0.11.3)　·　[SHA-256 校验值](https://github.com/2867094562a-code/AIPointStabilizer/releases/download/v0.11.3/SHA256SUMS.txt)　·　[演示方法和素材来源](docs/promo-0.10.2.md)
 
 **同一镜头，看看锁定前后。** 左边保留原始运镜，右边让冲浪者保持在画面中的同一位置。两边以相同速度慢放，锁定后会有一定裁切。
 
 ![冲浪镜头的原始运镜与主体锁定同步对比](docs/compare-0.10.2.webp)
 
-## 0.11.3 本机测试
+## 0.11.3 使用建议
 
-上方 GitHub 下载链接仍指向已发布的 0.11.2。当前源码可构建 0.11.3 安装包和 Android 测试包。旧工程会保留原轨迹和参数，建议另存一份后重新分析，再应用本地推荐。
+旧工程会保留原轨迹和参数，建议另存一份后重新分析，再应用本地推荐。
 
 - 框选盒子时尽量包含包装的正面和边角，使用「盒装防抖」。框选玻璃瓶时让瓶盖完整入框，使用「商品环绕」。两端均会检查瓶盖形状，降低把包装顶面当成瓶盖的概率。细小、无纹理或被遮挡的目标仍可能误跟。
 - 急跳或夜间跟车先试「全局」和「急抖修复」。持续的横向跟拍保留慢速运镜。商品模式按短时运动分配裁切余量，画面四周有直线时优先选择「盒装防抖」。
@@ -54,7 +54,7 @@ Windows 版使用 Tk、NumPy、OpenCV 和 ncnn，支持本地跟踪、剪辑和 
 
 ## 安装与操作
 
-Windows 10/11 x64 用户可运行对应版本的安装程序（本机测试版为 AI-Point-Setup-0.11.3-x64.exe），为当前用户安装到新目录。安装向导需要 .NET Framework 4.8。压缩版可直接解压使用。两种方式均需 PATH 中的 ffmpeg 和 ffprobe 才能完整导出。安装程序不下载模型。卸载请从 Windows 的已安装应用进入，个人素材、项目和用户目录中的模型及偏好独立保留。
+Windows 10/11 x64 用户可运行对应版本的安装程序（AI-Point-Setup-0.11.3-x64.exe），为当前用户安装到新目录。安装向导需要 .NET Framework 4.8。压缩版可直接解压使用。两种方式均需 PATH 中的 ffmpeg 和 ffprobe 才能完整导出。安装程序不下载模型。卸载请从 Windows 的已安装应用进入，个人素材、项目和用户目录中的模型及偏好独立保留。
 
 1. 在左侧素材库导入视频并设置入点与出点，在保留片段内选取清晰的一帧。
 2. 在右侧「主体跟踪」选择代理分辨率。使用「识别 / 自定义主体」浏览当前帧的人脸、包装、色彩、标签和轮廓候选，或命名后手动画框。名称是本片段的标记，图像识别使用选框内容。每个片段同时跟踪一个主体，多点可用于同一主体。

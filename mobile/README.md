@@ -1,6 +1,6 @@
 # AI Point 安卓测试版 0.11.3
 
-适用于 64 位 Android 10 及以上系统（arm64-v8a、x86_64）。安装 AI-Point-0.11.3-test.apk。沿用 0.5、0.6 的本机测试签名。应用内含 RIFE 4.6 和 ncnn，无需再装运行环境。旧版用 Android 12 x86_64 模拟器验证了两条 4K HEVC 竖屏短片。0.10.2 已做本机时间戳与原声边界回归，尚未验证实体手机。
+适用于 64 位 Android 10 及以上系统（arm64-v8a、x86_64）。[下载 0.11.3 测试 APK](https://github.com/2867094562a-code/AIPointStabilizer/releases/download/v0.11.3/AI-Point-0.11.3-test.apk) · [核对 SHA-256](https://github.com/2867094562a-code/AIPointStabilizer/releases/download/v0.11.3/SHA256SUMS.txt)。沿用 0.5、0.6 的本机测试签名。应用内含 RIFE 4.6 和 ncnn，无需再装运行环境。旧版用 Android 12 x86_64 模拟器验证了两条 4K HEVC 竖屏短片。0.10.2 已做本机时间戳与原声边界回归，尚未验证实体手机。
 
 ## 0.11.3 商品与运镜
 
