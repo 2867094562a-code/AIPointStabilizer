@@ -38,6 +38,12 @@ def reveal(window, duration=145):
         window.unbind("<Map>", binding)
         _fade(window, time.perf_counter(), duration)
 
+    def stop_fade(event):
+        if event.widget is window and window.fade_timer is not None:
+            window.after_cancel(window.fade_timer)
+
+    window.fade_timer = None
+    window.bind("<Destroy>", stop_fade, add=True)
     binding = window.bind("<Map>", mapped, add=True)
 
 
@@ -45,7 +51,9 @@ def _fade(window, start, duration):
     t = min(1, (time.perf_counter() - start) * 1000 / duration)
     window.attributes("-alpha", 1 - 0.82 * (1 - t) ** 3)
     if t < 1:
-        window.after(15, _fade, window, start, duration)
+        window.fade_timer = window.after(15, _fade, window, start, duration)
+    else:
+        window.fade_timer = None
 
 
 def popup(owner, **kw):

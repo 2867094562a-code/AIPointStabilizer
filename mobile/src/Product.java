@@ -8,9 +8,10 @@ final class Product {
     final ArrayList<byte[]> luma=new ArrayList<>();
     final ArrayList<byte[]> hues=new ArrayList<>();
     final ArrayList<ArrayList<double[]>> matches=new ArrayList<>();
-    double[][] centers;
+    double[][] centers,measured,rim;
+    Lid ellipse;
     double[] roi;
-    double quality;
+    double quality,lidX,lidY;
     boolean lid,preferCap;
     int reference,trackedLo,trackedHi;
     int[] queue,seen;int mark;
@@ -62,6 +63,10 @@ final class Product {
                     Arrays.fill(xs,0);Arrays.fill(ys,0);
                     for(int k=0;k<tail;k++){xs[queue[k]%w]++;ys[queue[k]/w]++;}
                     result=new double[]{.55*cx+.45*mid(xs,tail),.55*cy+.45*mid(ys,tail),tail,r-l+1,b-t+1};
+                    if(l>minX&&r<maxX-1&&t>minY&&b<maxY-1){
+                        if(ellipse==null)ellipse=new Lid(w);
+                        result=ellipse.fit(result,queue,tail,l,r,t,b);
+                    }
                     best=score;
                 }
             }
@@ -178,7 +183,9 @@ final class Product {
             if(top!=null)for(int y=(int)v;y<Math.min(h,v+rh*.5);y++)
                 for(int x=(int)Math.max(0,u-rw*.5);x<Math.min(w,u+rw*.5);x++)
                     if(first[y*w+x]>=0&&diff(first[y*w+x],c)<=4)lower++;
-            if(top!=null&&lower<top[2]*.58&&top[3]>rw*.33&&top[3]>1.48*top[4]&&top[4]<rh*.41&&
+            // Do not promote a stripe that spills out of the selection or
+            // continues down the packaging into a separate lid.
+            if(top!=null&&lower<top[2]*.45&&top[3]<=rw+1&&top[3]>rw*.33&&top[3]>1.48*top[4]&&top[4]<rh*.41&&
                 top[2]>.022*rw*rh&&top[1]+top[4]*.45<v-.04*rh&&Math.abs(top[0]-u)<.26*rw){
                 cap=compact=true;ref=top;hue=c;
             }
@@ -188,7 +195,10 @@ final class Product {
         double ox=ref==null?0:ref[0]-u,oy=ref==null?0:ref[1]-v;
         Patch patch=new Patch(luma.get(start),u,v,rw,rh);
         int n=hues.size(),ok=1;
-        double[][] path=new double[n][];
+        double[][] path=new double[n][],sizes=new double[n][];
+        double[][] hits=ref!=null&&ref.length==9?new double[hi-lo][]:null;
+        if(hits!=null)hits[start-lo]=ref;
+        sizes[start]=new double[]{1,1};
         path[start]=new double[]{u,v,1,1,1};
         double[] px=new double[1024],py=new double[1024];
         for(int dir:new int[]{1,-1}){
@@ -215,11 +225,13 @@ final class Product {
                     Math.hypot((pos[0]-x-ox)/rw,(pos[1]-y-oy)/rh)<.27+Math.min(lost*.04,.4)){
                     // Colour can fragment under flickering lights. Give local block
                     // motion priority while it still agrees across the selected area.
-                    double gain=lost>0?1:flow&&count>=3?.22:compact?.80:.42;
+                    double gain=lost>0?1:flow&&count>=3?(compact?.56:.28):compact?.80:.42;
                     double bound=lost>0?Math.max(rw,rh):Math.max(1.5,.055*Math.min(rw,rh));
                     x+=Motion.limit(gain*(pos[0]-x-ox),bound);
                     y+=Motion.limit(gain*(pos[1]-y-oy),bound);trust=.94;
                     double zx=pos[3]/ref[3],zy=cap?zx:pos[4]/ref[4];
+                    if(hits!=null&&pos.length==9)hits[i-lo]=pos;
+                    sizes[i]=new double[]{zx,zy};
                     sx+=Motion.limit(.21*(zx-sx),.04);sy+=Motion.limit(.21*(zy-sy),.04);
                 }else{
                     double[] hit=patch.find(luma.get(i),x,y,lost);
@@ -245,7 +257,118 @@ final class Product {
         Arrays.fill(path,0,lo,path[lo]);
         Arrays.fill(path,hi,n,path[hi-1]);
         reference=start;trackedLo=lo;trackedHi=hi;this.preferCap=preferCap;
-        roi=box;lid=compact;quality=(double)ok/(hi-lo);centers=path;
+        lidX=cap?ox:0;lidY=cap?oy:0;
+        roi=box;lid=compact;quality=(double)ok/(hi-lo);centers=path;measured=sizes;rim=hits;
+    }
+    // A depth estimate from the selected region, independent of global motion.
+    // A rotating carton can widen without growing taller. Keep the common part
+    // of both axes and use camera motion when the colour measurement is weak.
+    double[] depth(Motion m,int lo,int hi){
+        int n=hi-lo,r=Math.max(3,(int)Math.round(.46*m.rate));
+        double[] global=new double[n],x=new double[n],y=new double[n],result=new double[n];
+        double camera=lid?.22:.68;
+        for(int i=0;i<n;i++){
+            double[] p=m.path.get(lo+i),c=centers[lo+i];
+            global[i]=camera*p[3]+(1-camera)*p[7];
+            double[] raw=measured==null?null:measured[lo+i];
+            x[i]=Math.log(Math.max(.1,raw==null?c[2]:raw[0]));
+            y[i]=Math.log(Math.max(.1,raw==null?c[3]:raw[1]));
+        }
+        // Use raw measurements in a symmetric window. The running scale used for
+        // the next search rectangle lags the image, especially at 24/30 Hz.
+        int radius=Math.max(2,(int)Math.round(.09*m.rate));
+        for(double[] axis:new double[][]{x,y}){
+            double[] a=axis.clone();
+            for(int i=1;i<n-1;i++){
+                double mid=.5*(a[i-1]+a[i+1]);
+                if(Math.abs(a[i]-mid)>Math.max(.045,Math.abs(a[i-1]-a[i+1])))a[i]=mid;
+            }
+            for(int i=0;i<n;i++)axis[i]=m.trend(a,i,radius,lo);
+        }
+        for(int i=0;i<n;i++){
+            double dx=x[i]-m.trend(x,i,r,lo),dy=y[i]-m.trend(y,i,r,lo);
+            double background=global[i]-m.trend(global,i,r,lo);
+            double shared=Math.signum(dx)==Math.signum(dy)?Math.copySign(Math.min(Math.abs(dx),Math.abs(dy)),dx):0;
+            double z=.5*(dx+dy),disagreement=Math.abs(dx-dy);
+            double both=1-clip(disagreement/.016,1);
+            z=both*z+(1-both)*shared;
+            double blend=lid?.38:.24;
+            if(!lid&&both>.65&&Math.abs(z)>.009&&Math.abs(background)<.003)blend=.82;
+            if(Math.abs(z-background)>.035||centers[lo+i][4]<.88)blend=0;
+            result[i]=background+blend*(z-background);
+        }
+        return result;
+    }
+    // Report the first sustained loss even if it is short compared with the clip.
+    int lostAt(Motion m,int lo,int hi){
+        if(centers==null)return -1;
+        int start=-1;
+        for(int i=lo;i<hi;i++){
+            if(centers[i][4]>=.35)start=-1;
+            else{
+                if(start<0)start=i;
+                if(m.elapsed(start,i+1)>.45)return start;
+            }
+        }
+        return -1;
+    }
+    boolean weak(Motion m,int lo,int hi){
+        return centers!=null&&(quality<.72||lostAt(m,lo,hi)>=0);
+    }
+    double[][] lidPath(Motion m,int lo,int hi){
+        double[][] a=Lid.path(rim,reference-lo,m.rate);
+        if(a==null)return null;
+        int radius=Math.max(2,(int)Math.round(.48*m.rate));
+        int denoise=Math.max(1,(int)Math.round(.035*m.rate));
+        for(int j=2;j<=3;j++){
+            double[] signal=new double[hi-lo];
+            for(int i=0;i<signal.length;i++)signal[i]=m.trend(a[j],i,denoise,lo);
+            for(int i=0;i<signal.length;i++)a[j][i]=signal[i]-m.trend(signal,i,radius,lo);
+        }
+        return a;
+    }
+    // Compare the frame-wide and centre block estimates before rotating a
+    // rigid product. Parallax can otherwise turn a quiet shot into a wobble.
+    double[] subjectRoll(Motion m,int lo,int hi){
+        int n=hi-lo;
+        int fine=Math.max(1,(int)Math.round(.06*m.rate));
+        int slow=Math.max(fine+1,(int)Math.round(.42*m.rate));
+        double[] wide=new double[n],center=new double[n],angle=new double[n];
+        for(int i=0;i<n;i++){
+            double[] p=m.path.get(lo+i);
+            wide[i]=p[2];center[i]=p[6];
+        }
+        double energy=0,noise=0;
+        for(int i=0;i<n;i++){
+            double a=m.trend(wide,i,fine,lo)-m.trend(wide,i,slow,lo);
+            double b=m.trend(center,i,fine,lo)-m.trend(center,i,slow,lo);
+            angle[i]=.75*a+.25*b;
+            energy+=angle[i]*angle[i];noise+=(a-b)*(a-b);
+        }
+        double signal=Math.sqrt(Math.max(0,energy-.6*noise)/n);
+        double floor=Math.max(.0012,Math.min(.0035,1.6*Math.sqrt(noise/n)));
+        double gain=clip((signal-floor)/.002,1);
+        for(int i=0;i<n;i++)angle[i]*=gain;
+        return angle;
+    }
+    private double depthRms(Motion m,int lo,int hi){
+        double sum=0;
+        double[][] fit=lidPath(m,lo,hi);
+        for(double v:fit==null?depth(m,lo,hi):fit[3])sum+=v*v;
+        return Math.sqrt(sum/(hi-lo));
+    }
+    int recommend(Motion m,int lo,int hi){
+        int mode=m.recommend(lo,hi);
+        if(centers==null||weak(m,lo,hi)||mode==Motion.IMPACT)return mode;
+        return depthRms(m,lo,hi)>.006?5:4;
+    }
+    // The advisor gets an aggregate for the retained range, never ROI coordinates.
+    String stats(Motion m,int lo,int hi){
+        if(centers==null||lo!=trackedLo||hi!=trackedHi)return "";
+        if(weak(m,lo,hi))return "。主体跟踪不稳定，请提示在清晰帧重新框选。";
+        return String.format(Locale.ROOT,
+            "。已框选，局部短时缩放均方根 %.3f%%，主体推荐 %s，优先保留已有锁定。",
+            depthRms(m,lo,hi)*100,Motion.MODES[recommend(m,lo,hi)]);
     }
     double[][] solve(Motion motion,int mode,int strength,int lo,int hi){
         if(centers!=null&&(lo!=trackedLo||hi!=trackedHi))
@@ -255,7 +378,24 @@ final class Product {
             local=motion.impact(strength,lo,hi,centers);
         }else{
             local=motion.solve(mode,strength,lo,hi);
-            if(centers!=null)local=lock(local,strength,motion.subjectPath(centers,lo,hi));
+            if(centers!=null){
+                boolean depthMode=(mode==4||mode==5)&&strength>0;
+                double[][] fit=depthMode?lidPath(motion,lo,hi):null;
+                double[][] xy=fit==null?motion.subjectPath(centers,lo,hi):new double[hi-lo][2];
+                double[] roll=depthMode&&fit==null&&!lid?subjectRoll(motion,lo,hi):null;
+                if(depthMode){
+                    double[] z=fit==null?depth(motion,lo,hi):fit[3];
+                    for(int i=0;i<z.length;i++){
+                        if(fit!=null){
+                            xy[i][0]=fit[0][i]-lidX;
+                            xy[i][1]=fit[1][i]-lidY;
+                            local[i][2]=-Motion.limit(fit[2][i]*strength*.01,.052);
+                        }else if(roll!=null)local[i][2]=-Motion.limit(roll[i]*strength*.01,.036);
+                        local[i][3]=Math.exp(-Motion.limit(z[i]*strength*.01,mode==5?.05:.032));
+                    }
+                }
+                local=lock(local,strength,xy,motion.rate,fit!=null||roll!=null);
+            }
         }
         int n=motion.path.size();
         if(local.length==n)return local;
@@ -265,10 +405,46 @@ final class Product {
         Arrays.fill(full,hi,n,local[local.length-1]);
         return full;
     }
-    double[][] lock(double[][] data,int strength){
-        return lock(data,strength,centers);
+    // Each frame admits an interval of translations. Keep one composition
+    // if possible. Otherwise change framing once, at the slowest feasible rate.
+    private static void steer(double[][] a,int axis,double[] room,double rate){
+        int n=a.length,first=0,last=0;
+        double[] lower=new double[n],upper=new double[n],bias=new double[n];
+        for(int i=0;i<n;i++){
+            lower[i]=-room[i]-a[i][axis];upper[i]=room[i]-a[i][axis];
+            if(lower[i]>lower[first])first=i;
+            if(upper[i]<upper[last])last=i;
+        }
+        double left=lower[first],right=upper[last];
+        if(left<=right){
+            double offset=Math.max(left,Math.min(right,0));
+            for(double[] pose:a)pose[axis]+=offset;
+            return;
+        }
+        Motion.constrainBias(lower,upper,left-right);
+        for(int i=0;i<n;i++){
+            double mix=clip((i-first)/(double)(last-first),1);
+            bias[i]=Math.max(lower[i],Math.min(upper[i],left+(right-left)*mix));
+        }
+        for(double width:new double[]{.55,.28,.12}){
+            int r=Math.max(1,(int)Math.round(width*rate));
+            double[] next=new double[n];
+            for(int i=0;i<n;i++){
+                double sum=0,weight=0;
+                for(int j=Math.max(0,i-r);j<=Math.min(n-1,i+r);j++){
+                    double v=r+1-Math.abs(i-j);sum+=v*bias[j];weight+=v;
+                }
+                next[i]=Math.max(lower[i],Math.min(upper[i],sum/weight));
+            }
+            bias=next;
+        }
+        for(int i=0;i<n;i++)a[i][axis]+=bias[i];
     }
-    private double[][] lock(double[][] data,int strength,double[][] centers){
+    double[][] lock(double[][] data,int strength){
+        return lock(data,strength,centers,30,false);
+    }
+    private double[][] lock(double[][] data,int strength,double[][] centers,double rate,boolean fitted){
+        double rotation=fitted?1:lid?.32:.6;
         if(centers==null||strength==0)return data;
         double[] lo=new double[2],hi=new double[2],sorted=new double[centers.length];
         for(int a=0;a<2;a++){
@@ -278,41 +454,43 @@ final class Product {
             lo[a]=sorted[trim];hi[a]=sorted[sorted.length-1-trim];
         }
         double gain=1-Math.pow(1-strength*.01,2);
-        double crop=1+Math.min(.305,Math.max(.052,Math.max((hi[0]-lo[0])/w,(hi[1]-lo[1])/h)*1.24+.05))*gain;
+        double travel=Math.max((hi[0]-lo[0])/w,(hi[1]-lo[1])/h);
         double x=(lo[0]+hi[0])*.5/w-.5,y=(lo[1]+hi[1])*.5/h-.5;
         double mean=0;for(double[] a:data)mean+=Math.log(a[3])/data.length;
-        // Keep positions stable at the crop limit. A small nonlinear guard
-        // band is allowed on curved products, never on box edges.
-        double extra=lid?.063:0;
-        double[][] need=new double[data.length][2];
+        double ratio=Math.max((double)h/w,(double)w/h);
+        double reserve=0,peakScale=1;
+        for(double[] a:data){
+            double span=1+Math.abs(a[2])*rotation*ratio;
+            double scale=Math.exp(Motion.limit(Math.log(a[3])-mean,.048));
+            reserve=Math.max(reserve,span/scale-1);
+            peakScale=Math.max(peakScale,scale);
+        }
+        // Budget for the maximum output scale, including depth correction.
+        double ceiling=lid?1.31:1.23;
+        double crop=Math.min(ceiling/peakScale,1+travel*1.24*gain+reserve+Math.min(.006,travel*gain));
+        // Allow a narrow edge transition on curved objects only.
+        double extra=lid?.050:0;
+        double[] room=new double[data.length];
         for(int i=0;i<data.length;i++){
-            double[] a=data[i];double z=crop*Math.exp(Motion.limit(Math.log(a[3])-mean,.028));
-            double r=a[2]*(lid?.32:.6),cs=Math.cos(r),sn=Math.sin(r);
+            double[] a=data[i];double z=crop*Math.exp(Motion.limit(Math.log(a[3])-mean,.048));
+            double r=Motion.limit(a[2]*rotation,Math.max(0,z-1)/ratio);
+            double cs=Math.cos(r),sn=Math.sin(r);
             double u=centers[i][0]/w-.5,v=centers[i][1]/h-.5;
             a[0]=gain*z*(x-cs*u+sn*v*h/w);
             a[1]=gain*z*(y-cs*v-sn*u*w/h);
+            // Scale about the observed lid while keeping the chosen ROI pivot.
+            // Otherwise a zoom correction turns the vertical offset into bobbing.
+            a[0]+=gain*(crop*lidX-z*(cs*lidX-sn*lidY))/w;
+            a[1]+=gain*(crop*lidY-z*(sn*lidX+cs*lidY))/h;
             a[2]=r;a[3]=z;
-            double ratio=Math.max((double)h/w,(double)w/h);
-            double max=Math.max(0,(z-1-Math.abs(r)*ratio)*.5/(1+ratio*Math.abs(r))-.002+extra);
-            for(int j=0;j<2;j++)need[i][j]=a[j]-Motion.limit(a[j],max);
+            room[i]=Math.max(0,(z-1-Math.abs(r)*ratio)*.5/(1+ratio*Math.abs(r))-.002+extra);
         }
-        for(int i=0;i<data.length;i++){
-            double[] a=data[i];double ratio=Math.max((double)h/w,(double)w/h);
-            double max=Math.max(0,(a[3]-1-Math.abs(a[2])*ratio)*.5/(1+ratio*Math.abs(a[2]))-.002+extra);
-            for(int j=0;j<2;j++){
-                double plus=0,minus=0;
-                for(int k=Math.max(0,i-25);k<=Math.min(data.length-1,i+25);k++){
-                    double wt=.5+.5*Math.cos(Math.PI*(k-i)/26);
-                    plus=Math.max(plus,wt*need[k][j]);minus=Math.min(minus,wt*need[k][j]);
-                }
-                a[j]=Motion.limit(a[j]-plus-minus,max);
-            }
-        }
+        for(int axis=0;axis<2;axis++)steer(data,axis,room,rate);
         // Suppress one-frame colour/scale glitches without losing the faster pan.
         // Use a symmetric filter so that corrections stay aligned with the footage.
         double[][] out=new double[data.length][4];
         for(int i=0;i<data.length;i++)for(int j=0;j<4;j++){
-            int radius=j==3?3:j==2?2:1;
+            int radius=j==2?2:1;
             double sum=0,weight=0;
             for(int k=Math.max(0,i-radius);k<=Math.min(data.length-1,i+radius);k++){
                 double d=(k-i)/(double)radius;

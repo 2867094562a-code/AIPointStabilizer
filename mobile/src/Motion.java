@@ -28,17 +28,64 @@ public final class Motion {
     private static double parabola(int left,int center,int right){
         return limit(.5*(left-right)/Math.max(1,left+right-2*center),.5);
     }
+    // Two small Lucas–Kanade updates remove the integer bias of block SAD.
+    // Downweight exposure changes and retain the bounded parabola on flat patches.
+    private double[] refine(int[] frame,int x,int y,int bx,int by){
+        int p=y*w+x,o=by*w+bx,c=cost(previous,frame,p,o);
+        double u=bx+parabola(cost(previous,frame,p,o-1),c,cost(previous,frame,p,o+1));
+        double v=by+parabola(cost(previous,frame,p,o-w),c,cost(previous,frame,p,o+w));
+        for(int it=0;it<2;it++){
+            int ix=(int)Math.floor(u),iy=(int)Math.floor(v);
+            double a=u-ix,b=v-iy,xx=0,xy=0,yy=0,tx=0,ty=0;
+            for(int j=-4;j<=4;j+=2)for(int i=-4;i<=4;i+=2){
+                int k=p+i+j*w,q=k+ix+iy*w;
+                double value=(1-b)*((1-a)*frame[q]+a*frame[q+1])
+                            +b*((1-a)*frame[q+w]+a*frame[q+w+1]);
+                double dx=.5*(previous[k+1]-previous[k-1]),dy=.5*(previous[k+w]-previous[k-w]);
+                double dt=previous[k]-value,weight=1/(1+dt*dt/400.);
+                xx+=weight*dx*dx;xy+=weight*dx*dy;yy+=weight*dy*dy;
+                tx+=weight*dx*dt;ty+=weight*dy*dt;
+            }
+            double det=xx*yy-xy*xy;
+            if(det<35*(xx+yy+1))break;
+            double du=limit((tx*yy-ty*xy)/det,.55),dv=limit((ty*xx-tx*xy)/det,.55);
+            u=bx+limit(u+du-bx,1);v=by+limit(v+dv-by,1);
+            if(du*du+dv*dv<.0001)break;
+        }
+        return new double[]{x-w*.5,y-h*.5,u,v};
+    }
+    // On the fine proxy, seed local searches from a sparse global shift
+    // only when it clearly beats every nearby match. A clipped cost limits
+    // the influence of moving objects and reflections.
+    private int[] wideMotion(int[] frame){
+        if(Math.max(w,h)<320||Math.min(w,h)<72)return null;
+        int best=Integer.MAX_VALUE,near=best,bx=0,by=0;
+        int sx=Math.max(10,w/15),sy=Math.max(10,h/20);
+        for(int dy=-16;dy<=16;dy+=2)for(int dx=-16;dx<=16;dx+=2){
+            int score=0,shift=dy*w+dx;
+            for(int y=18;y<h-18;y+=sy)for(int x=18;x<w-18;x+=sx){
+                int p=y*w+x;
+                score+=Math.min(40,Math.abs(previous[p]-frame[p+shift]));
+            }
+            if(score<best){best=score;bx=dx;by=dy;}
+            if(Math.abs(dx)<=6&&Math.abs(dy)<=6)near=Math.min(near,score);
+        }
+        return best<.8*near?new int[]{bx,by}:null;
+    }
+
     public void add(int[] frame) {
         if(frame.length!=w*h) throw new IllegalArgumentException();
         double[] next=path.isEmpty()?new double[8]:path.get(path.size()-1).clone();
         if(previous!=null){
             ArrayList<double[]> pts=new ArrayList<>();
-            int margin=16;
+            int[] shift=wideMotion(frame);
+            int sx=shift==null?0:shift[0],sy=shift==null?0:shift[1];
+            int margin=16+Math.max(Math.abs(sx),Math.abs(sy));
             for(int y=margin;y<h-margin;y+=Math.max(10,h/15)){
                 for(int x=margin;x<w-margin;x+=Math.max(10,w/15)){
                     int p=y*w+x;
                     if(cost(previous,previous,p,2)+cost(previous,previous,p,2*w)<260)continue;
-                    int best=Integer.MAX_VALUE,bx=0,by=0;
+                    int best=Integer.MAX_VALUE,bx=sx,by=sy;
                     for(int pass=0;pass<2;pass++){
                         int d=pass==0?8:2,step=pass==0?2:1,xx=bx,yy=by;
                         for(int j=yy-d;j<=yy+d;j+=step)for(int i=xx-d;i<=xx+d;i+=step){
@@ -47,10 +94,7 @@ public final class Motion {
                         }
                     }
                     if(best>700) continue;
-                    int o=by*w+bx,c=cost(previous,frame,p,o);
-                    double u=bx+parabola(cost(previous,frame,p,o-1),c,cost(previous,frame,p,o+1));
-                    double v=by+parabola(cost(previous,frame,p,o-w),c,cost(previous,frame,p,o+w));
-                    pts.add(new double[]{x-w*.5,y-h*.5,u,v});
+                    pts.add(refine(frame,x,y,bx,by));
                 }
             }
             latest=pts;fit(pts,next,0);fit(pts,next,4);
@@ -84,15 +128,48 @@ public final class Motion {
         den-=(ax*ax+ay*ay)/count;
         double z=limit((zoom-(ax*ux+ay*uy)/count)/Math.max(1,den),.03);
         double r=limit((roll-(ax*uy-ay*ux)/count)/Math.max(1,den),.05);
-        out[k]+=(ux-z*ax+r*ay)/count;out[k+1]+=(uy-z*ay-r*ax)/count;
+        dx=(ux-z*ax+r*ay)/count;dy=(uy-z*ay-r*ax)/count;
+        out[k]+=dx;out[k+1]+=dy;
         out[k+2]+=r;out[k+3]+=z;
+        if(k==0&&count>=12&&count>=.6*n)refineShift(pts,out,dx,dy,z,r);
+    }
+
+    // A near object or a reflection can pull the least-squares camera path
+    // away from the background. Refine translation only on broad consensus.
+    void refineShift(ArrayList<double[]> pts,double[] out,double dx,double dy,double z,double r){
+        double edge=Math.max(w,h),size=edge/256.,k=.55*size;
+        double u=dx,v=dy;
+        for(int pass=0;pass<3;pass++){
+            double sum=0,ax=0,ay=0,au=0,av=0,den=0,zoom=0,roll=0;
+            int good=0;
+            for(double[] p:pts){
+                double x=p[0],y=p[1],a=p[2],b=p[3];
+                double ex=a-u-z*x+r*y,ey=b-v-r*x-z*y;
+                double err=ex*ex+ey*ey,weight=1/(1+err/(k*k));
+                if(err<4)good++;
+                sum+=weight;
+                ax+=x*weight;ay+=y*weight;au+=a*weight;av+=b*weight;
+                den+=(x*x+y*y)*weight;
+                zoom+=(x*a+y*b)*weight;roll+=(x*b-y*a)*weight;
+            }
+            if(good<.6*pts.size()||sum<5)return;
+            den-=(ax*ax+ay*ay)/sum;
+            if(den<sum*.005*edge*edge)return;
+            z=(zoom-(ax*au+ay*av)/sum)/den;
+            r=(roll-(ax*av-ay*au)/sum)/den;
+            u=(au-z*ax+r*ay)/sum;v=(av-z*ay-r*ax)/sum;
+        }
+        if(Math.hypot(u-dx,v-dy)<1.5*size){
+            out[0]+=u-dx;out[1]+=v-dy;
+        }
     }
 
     static final int IMPACT=6;
     // Actual sample rate may be 24, 30 or 60 Hz. Keep filter time in seconds.
-    double rate=30;
+    double rate=30,seconds;
     void setTimes(double[] times,int durationMs){
         stamps=times;
+        seconds=durationMs*.001;
         if(times.length>1&&durationMs>0){
             double dt=(times[times.length-1]-times[0])*durationMs*.001;
             if(dt>0)rate=Math.max(8,Math.min(60,(times.length-1)/dt));
@@ -101,14 +178,26 @@ public final class Motion {
 
     // Local linear fit with a truncated symmetric window. Unlike averaging
     // positions it leaves a constant-velocity move unchanged at both ends.
-    static double trend(double[] x,int i,int radius){
+    double trend(double[] x,int i,int radius,int lo){
         double s=0,u=0,v=0,a=0,b=0;
         for(int j=Math.max(0,i-radius);j<=Math.min(x.length-1,i+radius);j++){
-            double t=j-i,w=radius+1-Math.abs(t);
-            s+=w;u+=w*t;v+=w*t*t;a+=w*x[j];b+=w*t*x[j];
+            double t=seconds>0&&stamps!=null&&lo+x.length<=stamps.length?
+                (stamps[lo+j]-stamps[lo+i])*seconds*rate:j-i;
+            double w=Math.max(0,radius+1-Math.abs(t));
+            s+=w;u+=w*t;v+=w*t*t;a+=w*(x[j]-x[i]);b+=w*t*(x[j]-x[i]);
         }
         double det=s*v-u*u;
-        return det<1e-8?x[i]:(v*a-u*b)/det;
+        return det<1e-8?x[i]:x[i]+(v*a-u*b)/det;
+    }
+
+    // Duration between sample boundaries. A held final frame counts as one sample.
+    double elapsed(int first,int stop){
+        if(stamps!=null&&seconds>0&&first<stamps.length&&stop<=stamps.length){
+            double end=stop==stamps.length?stamps[stop-1]+1/(seconds*rate):stamps[stop];
+            double dt=(end-stamps[first])*seconds;
+            if(dt>0)return dt;
+        }
+        return (stop-first)/rate;
     }
 
     int recommend(int lo,int hi){
@@ -124,9 +213,12 @@ public final class Motion {
         for(int axis=0;axis<4;axis++){
             double last=0;
             for(int i=0;i<n;i++){
-                double delta=x[axis][i]-trend(x[axis],i,r);
+                double delta=x[axis][i]-trend(x[axis],i,r,lo);
                 error[axis]+=delta*delta;
-                if(axis<2&&i>0)peak=Math.max(peak,Math.abs(delta-last)*rate);
+                if(axis<2&&i>0){
+                    double dt=Math.max(.5/rate,elapsed(lo+i-1,lo+i));
+                    peak=Math.max(peak,Math.abs(delta-last)/dt);
+                }
                 last=delta;
             }
             error[axis]=Math.sqrt(error[axis]/n);
@@ -141,17 +233,46 @@ public final class Motion {
     // Filter the detector's slow disagreement with the camera, not the
     // camera movement itself. This keeps fast impulses aligned with the clip.
     double[][] subjectPath(double[][] centers,int lo,int hi){
-        int n=hi-lo,r=Math.max(2,(int)Math.round(.38*rate));
+        int n=hi-lo,r=Math.max(2,(int)Math.round(.135*rate));
         double[][] result=new double[n][2];
         for(int axis=0;axis<2;axis++){
             double[] rel=new double[n];
             for(int i=0;i<n;i++)rel[i]=centers[i+lo][axis]-path.get(i+lo)[axis];
-            for(int i=0;i<n;i++){
-                double diff=trend(rel,i,r)-rel[i];
-                result[i][axis]=centers[i+lo][axis]+diff;
+            // Reject a single detector miss, but keep a kick measured by the camera.
+            for(int i=1;i<n-1;i++){
+                double mid=.5*(rel[i-1]+rel[i+1]);
+                if(Math.abs(rel[i]-mid)>Math.max(1.8,1.5*Math.abs(rel[i+1]-rel[i-1])))
+                    rel[i]=mid;
             }
+            for(int i=0;i<n;i++)
+                result[i][axis]=path.get(lo+i)[axis]+trend(rel,i,r,lo);
         }
         return result;
+    }
+
+    // Find the smallest feasible framing speed, then propagate the allowed
+    // interval forward and backward. Works for both fixed and varying crops.
+    static void constrainBias(double[] lower,double[] upper,double fast){
+        int n=lower.length;
+        double slow=0;
+        for(int pass=0;pass<13;pass++){
+            double step=(slow+fast)*.5,l=lower[0],u=upper[0];
+            boolean ok=true;
+            for(int i=1;i<n;i++){
+                l=Math.max(lower[i],l-step);u=Math.min(upper[i],u+step);
+                if(l>u+1e-12){ok=false;break;}
+            }
+            if(ok)fast=step;else slow=step;
+        }
+        double step=fast*1.08;
+        for(int i=1;i<n;i++){
+            lower[i]=Math.max(lower[i],lower[i-1]-step);
+            upper[i]=Math.min(upper[i],upper[i-1]+step);
+        }
+        for(int i=n-2;i>=0;i--){
+            lower[i]=Math.max(lower[i],lower[i+1]-step);
+            upper[i]=Math.min(upper[i],upper[i+1]+step);
+        }
     }
 
     // Translation only. Fixed zoom, no extra roll, mirrored borders or breathing.
@@ -169,44 +290,47 @@ public final class Motion {
                 mn=Math.min(mn,x[i]);mx=Math.max(mx,x[i]);
             }
             for(int i=0;i<n;i++){
-                double target=subject==null?trend(x,i,r):(mn+mx)*.5;
+                double target=subject==null?trend(x,i,r,lo):(mn+mx)*.5;
                 double d=(target-x[i])*strength*.01;
                 result[i][axis]=d;peak=Math.max(peak,Math.abs(d));
             }
         }
-        double z=1/Math.max(1/1.19,1-2*peak);
+        // A wider window helps a big kick, but should not buy smoothness
+        // with more crop. Reuse the original budget and leave small moves,
+        // constant pans and explicit subject locks unchanged.
+        if(subject==null&&peak>.05){
+            double blend=Math.min(1,(peak-.05)/.03);
+            int wide=Math.max(r,(int)Math.round(1.10*rate));
+            for(int axis=0;axis<2;axis++){
+                double[] x=new double[n];
+                for(int i=0;i<n;i++)x[i]=path.get(lo+i)[axis]/(axis==0?w:h);
+                for(int i=0;i<n;i++){
+                    double d=(trend(x,i,wide,lo)-x[i])*strength*.01;
+                    result[i][axis]+=blend*(d-result[i][axis]);
+                }
+            }
+            r=wide;
+        }
+        double travel=0;
+        for(double[] a:result)travel=Math.max(travel,Math.max(Math.abs(a[0]),Math.abs(a[1])));
+        double z=1/Math.max(1/1.19,1-2*Math.min(peak,travel));
         double bound=(1-1/z)*.5;
         // Steer around upcoming crop limits, then enforce the hard bound.
         for(int axis=0;axis<2;axis++){
             // A feasible bias interval at each frame limits how quickly
             // we must reframe. Search for the lowest feasible speed.
             double[] lower=new double[n],upper=new double[n],bias=new double[n];
-            double slow=0,fast=2*peak;
-            for(int pass=0;pass<=13;pass++){
-                double speed=pass==13?fast*1.08:(slow+fast)*.5;
-                boolean ok=true;
-                for(int i=0;i<n;i++){
-                    double d=result[i][axis];
-                    lower[i]=-bound-d;upper[i]=bound-d;
-                    if(i>0){
-                        lower[i]=Math.max(lower[i],lower[i-1]-speed);
-                        upper[i]=Math.min(upper[i],upper[i-1]+speed);
-                    }
-                    if(lower[i]>upper[i]+1e-12)ok=false;
-                }
-                if(ok)fast=speed;else slow=speed;
+            for(int i=0;i<n;i++){
+                lower[i]=-bound-result[i][axis];upper[i]=bound-result[i][axis];
             }
-            for(int i=n-1;i>=0;i--){
-                if(i+1<n){
-                    lower[i]=Math.max(lower[i],lower[i+1]-fast);
-                    upper[i]=Math.min(upper[i],upper[i+1]+fast);
-                }
+            constrainBias(lower,upper,2*travel);
+            for(int i=0;i<n;i++){
                 bias[i]=Math.max(lower[i],Math.min(upper[i],0));
             }
             for(int pass=0;pass<3;pass++){
                 double[] next=new double[n];
                 for(int i=0;i<n;i++){
-                    double d=trend(bias,i,Math.max(2,r/(pass+1)));
+                    double d=trend(bias,i,Math.max(2,r/(pass+1)),lo);
                     next[i]=Math.max(lower[i],Math.min(upper[i],d));
                 }
                 bias=next;
@@ -237,23 +361,21 @@ public final class Motion {
         double cap=new double[]{1.065,1.15,1.10,1.17,1.14,1.10}[mode];
         double[][] result=new double[n][4];
         double fraction=strength/100.;
-        double[] depth=new double[n];
-        for(int i=0;i<n;i++)depth[i]=path.get(lo+i)[k+3];
+        double[][] tracks=new double[4][n];
+        for(int i=0;i<n;i++)for(int a=0;a<4;a++)tracks[a][i]=path.get(lo+i)[k+a];
         for(int i=0;i<n;i++){
             double[] a=result[i];
-            double sum=0;
-            for(int j=Math.max(0,i-radius);j<=Math.min(n-1,i+radius);j++){
-                double f=radius+1-Math.abs(j-i);
-                for(int l=0;l<4;l++)
-                    a[l]+=f*(path.get(lo+(mode==3?0:j))[k+l]-path.get(lo+i)[k+l]);
-                sum+=f;
+            for(int j=0;j<3;j++){
+                double[] t=tracks[j];
+                a[j]=((mode==3?t[0]:trend(t,i,radius,lo))-t[i])*fraction;
             }
-            for(int l=0;l<4;l++)a[l]*=fraction/sum;
             if(mode==2)a[0]*=.26;
             if(mode==5){a[0]*=.34;a[1]*=.34;}
             a[2]=limit(a[2],.036);
-            // A steady approach should not create a pulse at a trim boundary.
-            a[3]=(mode==4 || mode==5)?limit((trend(depth,i,radius)-depth[i])*fraction,mode==5?.055:.028):0;
+            if(mode==4||mode==5){
+                int window=Math.max(radius,(int)Math.round(.42*rate));
+                a[3]=limit((trend(tracks[3],i,window,lo)-tracks[3][i])*fraction,mode==5?.055:.028);
+            }
         }
         double crop=1;
         double aspect=Math.max((double)w/h,(double)h/w);
@@ -286,13 +408,13 @@ public final class Motion {
         for(int l=0;l<a.length;l++)a[l]=values[i][l]+(values[j][l]-values[i][l])*(t-i);
         return a;
     }
-    public String stats(){
+    String stats(int lo,int hi){
         double x=0,y=0,z=0,r=0;
-        for(int i=1;i<path.size();i++){
+        for(int i=lo+1;i<hi;i++){
             double[] a=path.get(i),b=path.get(i-1);
             x+=Math.abs(a[0]-b[0])/w;y+=Math.abs(a[1]-b[1])/h;
             z+=Math.abs(a[7]-b[7]);r+=Math.abs(a[2]-b[2]);
         }
-        return "samples="+path.size()+", total abs dx/width="+x+", dy/height="+y+", roll(rad)="+r+", center log zoom="+z;
+        return "samples="+(hi-lo)+", preset="+MODES[recommend(lo,hi)]+", total abs dx/width="+x+", dy/height="+y+", roll(rad)="+r+", center log zoom="+z;
     }
 }

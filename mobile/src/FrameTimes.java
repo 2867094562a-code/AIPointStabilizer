@@ -37,7 +37,17 @@ final class FrameTimes {
         double last=pts[pts.length-1]*1e-6;
         double end=ms*.001-1./60;
         double extra=end-last;
-        if(extra<=0||extra>.1||end<.2)return seconds;
+        // Android reports duration in whole milliseconds. A normal 60 Hz
+        // clip can look a fraction of a millisecond longer. Slowing the tail
+        // for that rounding error would synthesize frames at normal speed.
+        if(extra<=.001001||extra>.1||end<.2)return seconds;
+        int n=pts.length;
+        if(n>1){
+            long step=pts[n-1]-pts[n-2];
+            // The last native frame of e.g. a 24 Hz clip lasts longer than
+            // one output tick. A complete native frame is not an audio tail.
+            if(Math.abs(ms*1000L-pts[n-1]-step)<=1002)return seconds;
+        }
         double u=Math.max(0,Math.min(1,1+(seconds-end)/Math.min(1,end)));
         return seconds-extra*u*u*(3-2*u);
     }
@@ -51,6 +61,15 @@ final class FrameTimes {
         if(first>last)return -1;
         double at=position(pts,videoTime(pts,seconds,ms));
         return Math.max(first,Math.min(last,at));
+    }
+    static double exportPosition(double pos,boolean neural){
+        // Match the native flow kernel's cutoffs before touching the decoder.
+        int i=(int)pos;
+        float t=(float)(pos-i);
+        if(!neural)return t<.5f?i:i+1;
+        if(t<=.015f)return i;
+        if(t>=.985f)return i+1;
+        return pos;
     }
     static double position(long[] pts,double seconds){
         long us=Math.round(seconds*1e6);

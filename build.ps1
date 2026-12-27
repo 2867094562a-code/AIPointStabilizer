@@ -6,7 +6,7 @@ if ($LASTEXITCODE) { throw "Build failed" }
 $target = 'dist\AIPointStabilizer'
 Copy-Item README.md,LAN.md $target
 $docs = New-Item -ItemType Directory -Force "$target\docs"
-Copy-Item docs\validation-0.11.0.md $docs
+Copy-Item docs\validation-0.11.0.md,docs\validation-0.11.3.md,docs\validation-0.11.3.csv $docs
 if (-not (Test-Path "$target\_internal\ncnn\*.pyd")) { throw "ncnn missing" }
 $site = '.venv\Lib\site-packages'
 $lic = New-Item -ItemType Directory -Force "$target\licenses"

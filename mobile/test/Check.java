@@ -26,7 +26,20 @@ public final class Check {
             require(url.getPath().equals("/v1/chat/completions"));
             require(isMimo?"test-only".equals(getRequestProperty("api-key")):"Bearer test-only".equals(getRequestProperty("Authorization")));
             require(request.toString().contains("samples=2"));
-            require(!request.toString().contains("image_url"));
+            if(url.getHost().equals("api.openai.com")){
+                try{
+                    JSONObject body=new JSONObject(request.toString());
+                    require(body.has("max_completion_tokens")&&!body.getBoolean("store"));
+                    require("json_object".equals(body.getJSONObject("response_format").getString("type")));
+                    JSONArray parts=body.getJSONArray("messages").getJSONObject(0).getJSONArray("content");
+                    require(parts.length()==3);
+                    require(parts.getJSONObject(0).getString("text").contains("主体推荐"));
+                    require(!request.toString().contains("42.12345"));
+                    JSONObject image=parts.getJSONObject(2).getJSONObject("image_url");
+                    require("low".equals(image.getString("detail")));
+                    require(image.getString("url").startsWith("data:image/jpeg;base64,"));
+                }catch(JSONException e){throw new AssertionError(e);}
+            }else require(!request.toString().contains("image_url"));
             require(!request.toString().contains("test-only"));
             return 200;
         }
@@ -103,6 +116,30 @@ public final class Check {
         require(FrameTimes.position(pts,2)==4);
         require(Math.abs(FrameTimes.videoTime(pts,1.26-1./60,1260)-1.2)<.00001);
         require(FrameTimes.videoTime(pts,2,2000)==2);
+        // Millisecond metadata rounding and the natural last 24/30 Hz frame
+        // must not trigger tail easing. Still interpolate real slow motion.
+        for(int fps:new int[]{24,30,60}){
+            int count=478;
+            long[] nativePts=new long[count];
+            for(int k=0;k<count;k++)nativePts[k]=k*1000000L/fps;
+            int duration=(int)Math.ceil(count*1000./fps);
+            Timeline normal=new Timeline(duration*.001);
+            for(int k=0;k<count;k++){
+                double s=k/(double)fps;
+                double pos=FrameTimes.inCut(nativePts,normal,s,duration);
+                require(FrameTimes.exportPosition(pos,true)==k);
+                require(FrameTimes.videoTime(nativePts,s,duration)==s);
+            }
+            normal.speeds=new double[]{.5,.5,.5,.5,.5};
+            normal.build();
+            double between=FrameTimes.inCut(nativePts,normal,normal.source(1./fps),duration);
+            require(Math.abs(FrameTimes.exportPosition(between,true)-.5)<.0001);
+        }
+        require(FrameTimes.exportPosition(3.015,true)==3);
+        require(FrameTimes.exportPosition(3.985,true)==4);
+        require(FrameTimes.exportPosition(3.45,true)==3.45);
+        require(FrameTimes.exportPosition(3.45,false)==3);
+        require(FrameTimes.exportPosition(3.5,false)==4);
         m.stamps=new double[]{.1,.8};
         require(Math.abs(m.sample(new double[][]{{0},{1}},.45)[0]-.5)<1e-7);
         Timeline t=new Timeline(5.461);
@@ -129,6 +166,21 @@ public final class Check {
             Advisor result=Advisor.ask(base,"mock","test-only",m,null,900);
             require(result.mode==1&&result.strength==91);
         }
+        Motion cropped=new Motion(144,256);
+        for(double x:new double[]{-99,10,10,140})cropped.path.add(new double[]{x,x,0,0,x,x,0,0});
+        cropped.setTimes(new double[]{0,.25,.5,.75},2000);
+        int[] sent=new int[4];
+        Product selected=new Product(144,256);
+        selected.centers=new double[][]{null,{42.12345,72,1,1,1},{43,72,1,1,1},null};
+        selected.quality=1;selected.trackedLo=1;selected.trackedHi=3;selected.reference=2;
+        Advisor plan=Advisor.ask("https://api.openai.com/v1","mock","test-only",cropped,i->{
+            sent[i]++;
+            return android.graphics.Bitmap.createBitmap(100,160,android.graphics.Bitmap.Config.ARGB_8888);
+        },2000,.5,1.5,selected);
+        require(java.util.Arrays.equals(sent,new int[]{0,1,1,0}));
+        require(plan.start==.5&&Math.abs(plan.end-1.4)<1e-7&&Math.abs(plan.hero-.95)<1e-7);
+        require(plan.reference==2&&plan.speeds[2]<=.85);
+        require(cropped.stats(1,3).contains("dx/width=0.0"));
         try{Advisor.parse(new JSONObject().put("mode","手持轻稳").put("strength",130).toString());throw new AssertionError();}
         catch(IOException expected){}
         try{Advisor.ask("http://example.invalid/v1","mock","test-only",m,null,900);throw new AssertionError();}

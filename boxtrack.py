@@ -24,13 +24,100 @@ def bounds(mask):
     return (lo + hi + 1) * 0.5, hi - lo + 1, len(x)
 
 
+def cap_geometry(mask, origin):
+    """The long axis of a round lid is less sensitive to tilt than its area."""
+    contours = cv.findContours(
+        mask.astype(np.uint8), cv.RETR_EXTERNAL, cv.CHAIN_APPROX_SIMPLE
+    )[0]
+    if not contours:
+        return None
+    contour = max(contours, key=cv.contourArea)
+    hull = cv.convexHull(contour)
+    x, y, w, h = cv.boundingRect(hull)
+    if (
+        len(hull) < 12
+        or w < 32
+        or h < 12
+        or x <= 0
+        or y <= 0
+        or x + w >= mask.shape[1]
+        or y + h >= mask.shape[0]
+    ):
+        return None
+    (cx, cy), (minor, major), angle = cv.fitEllipse(hull)
+    if not (0.16 * major < minor < 0.77 * major and 0.9 * w < major < 1.38 * w):
+        return None
+    if cv.contourArea(contour) < 0.45 * np.pi * major * minor / 4:
+        return None
+    angle = np.deg2rad(angle - 90)
+    c, s = np.cos(angle), np.sin(angle)
+    local = (hull.reshape(-1, 2) - [cx, cy]) @ [[c, -s], [s, c]]
+    error = np.abs(np.linalg.norm(2 * local / [major, minor], axis=1) - 1)
+    if np.percentile(error, 90) > 0.047:
+        return None
+    return cx + origin[0], cy + origin[1], angle, np.log(major)
+
+
+def apply_cap(rows, poses, fps, anchor):
+    """Use the same physical landmark for XY, roll and depth in both passes."""
+    if not poses or poses[anchor] is None:
+        return False
+    from stabilize import trend
+
+    a = np.array([pose if pose is not None else (np.nan,) * 4 for pose in poses])
+    idx = np.arange(len(a))
+    valid = np.isfinite(a).all(1) & (rows[:, 4] >= 0.35)
+    if valid.sum() < max(5, 0.8 * len(a)):
+        return False
+    a[valid, 2] = np.unwrap(2 * a[valid, 2]) * 0.5
+    # Reject isolated switches of outline. A long occlusion or a non-rigid
+    # contour falls back to ordinary tracking, never an extrapolated zoom.
+    samples = np.flatnonzero(valid)
+    pose = a[samples]
+    med = np.median(
+        np.lib.stride_tricks.sliding_window_view(
+            np.pad(pose, ((2, 2), (0, 0)), mode="edge"), 5, axis=0
+        ),
+        axis=-1,
+    )
+    limit = [max(5.0, np.exp(a[anchor, 3]) * 0.09)] * 2 + [0.06, 0.047]
+    valid[samples] &= (abs(pose - med) < limit).all(1)
+    good = np.flatnonzero(valid)
+    if (
+        not valid[anchor]
+        or len(good) < max(5, 0.8 * len(a))
+        or np.diff(np.r_[-1, good, len(a)]).max() - 1 > max(2, 0.15 * fps)
+        or np.max(abs(np.diff(a[good, 2:], axis=0)) / np.diff(good)[:, None]) > 0.105
+    ):
+        return False
+    for j in range(4):
+        a[:, j] = np.interp(idx, good, a[good, j])
+    # Only damp subpixel mask noise. Preserve genuine impacts and the slow
+    # change of viewpoint. Rotate/scale the offset from lid to selected centre
+    # so that correcting depth does not accidentally move the lid vertically.
+    a = trend(a, max(0.55, min(1.6, fps * 0.014)))
+    offset = a[anchor, :2] - rows[anchor, :2]
+    fast = a[:, 2:] - trend(a[:, 2:], max(1, 0.21 * fps))
+    angle = fast[:, :1]
+    a[:, :2] -= np.exp(fast[:, 1:]) * (
+        np.cos(angle) * offset + np.sin(angle) * offset[::-1] * [-1, 1]
+    )
+    a -= a[anchor].copy()
+    rows[:, :4] = rows[anchor, :4] + a
+    rows[:, 5:] = np.clip(np.exp(a[:, 3:]), 0.5, 2.3)
+    return True
+
+
 class ColorAnchor:
     """Select a distinctive component, including a cap on a transparent product."""
 
-    def __init__(self, frame, center, size):
+    def __init__(self, frame, center, size, *, look_for_lid=True):
         self.size = size
         self.offset = np.zeros(2)
         self.active = False
+        self.body = False
+        self.mask_roi = None
+        self.pose = None
         hsv = cv.cvtColor(frame, cv.COLOR_BGR2HSV)
         x, y, w, h = clipped_rect(center, size, hsv.shape)
         crop = hsv[y : y + h, x : x + w]
@@ -49,8 +136,8 @@ class ColorAnchor:
         def peak(sample):
             return int(np.argmax(hist(sample) / (1 + outer / max(1, w * h * 0.12))))
 
-        self.cap = False
-        if h > w * 0.85:
+        self.cap = self.ellipse = False
+        if look_for_lid and h > w * 0.85:
             top = crop[: max(1, round(0.46 * h))]
             hue = peak(top)
             marker = self.mask(top, hue, 74)
@@ -65,6 +152,7 @@ class ColorAnchor:
                     and 0.07 * h < wh[1] < 0.41 * h
                     and count > 0.023 * w * h
                     and pt[1] + wh[1] * 0.45 < 0.45 * h
+                    and abs(pt[0] - w / 2) < 0.26 * w
                 ):
                     self.cap = True
         self.hue = hue if self.cap else peak(crop)
@@ -92,6 +180,15 @@ class ColorAnchor:
         self.offset = pt + [x, y] - center
         self.ellipse = self.cap or (self.ref[0] > 1.45 * self.ref[1] and w > 1.28 * h)
         self.active = True
+        self.body = (
+            not self.ellipse
+            and min(self.size) >= 54
+            and w * h >= 0.03 * frame.shape[0] * frame.shape[1]
+            and self.size[1] >= 0.95 * self.size[0]
+            and self.mass >= 0.16 * w * h
+            and min(self.ref / self.size) > 0.5
+            and min(self.ref / self.size) < 0.93
+        )
 
     @staticmethod
     def mask(hsv, hue, threshold):
@@ -101,7 +198,7 @@ class ColorAnchor:
             mask = cv.morphologyEx(mask, cv.MORPH_OPEN, np.ones((3, 3), np.uint8))
         return cv.morphologyEx(mask, cv.MORPH_CLOSE, np.ones((3, 3), np.uint8))
 
-    def measure(self, mask, pred, compact):
+    def measure(self, mask, pred, compact, origin=None):
         count, ids, stats, centers = cv.connectedComponentsWithStats(mask)
         if count <= 1:
             return None
@@ -116,9 +213,21 @@ class ColorAnchor:
             use = (area >= max(10, area[idx] * 0.17)) & (dist < 0.64)
             use[idx] = True
             group = np.r_[False, use][ids]
+        if self.ellipse and origin is not None:
+            self.pose = cap_geometry(group, origin)
+        elif origin is not None and self.body:
+            self.mask_roi = (group.astype(np.uint8), origin)
         return bounds(group)
 
     def find(self, frame, pred, lost):
+        self.pose = None
+        self.mask_roi = None
+        result = self._find(frame, pred, lost)
+        if result is None:
+            self.pose = self.mask_roi = None
+        return result
+
+    def _find(self, frame, pred, lost):
         if not self.active:
             return None
         expected = pred + self.offset
@@ -132,7 +241,10 @@ class ColorAnchor:
             return None
         hsv = cv.cvtColor(frame[y : y + h, x : x + w], cv.COLOR_BGR2HSV)
         result = self.measure(
-            self.mask(hsv, self.hue, self.threshold), expected - [x, y], self.cap
+            self.mask(hsv, self.hue, self.threshold),
+            expected - [x, y],
+            self.cap,
+            (x, y),
         )
         if result is None:
             return None
@@ -151,6 +263,90 @@ class ColorAnchor:
         return mid, ratio
 
 
+class ColorSpot:
+    """A compact, saturated foreground with little matching colour outside."""
+
+    def __init__(self, frame, center, size, mark):
+        self.active = False
+        if (
+            not mark.active
+            or mark.ellipse
+            or mark.body
+            or min(size) < 11
+            or max(size) > 112
+            or min(size) > 0.15 * min(frame.shape[:2])
+            or mark.mass < 0.40 * np.prod(size)
+        ):
+            return
+        self.size = size
+        self.hue = mark.hue
+        self.offset = np.zeros(2)
+        inner = cv.getRectSubPix(
+            frame, tuple(np.rint(size * 0.84).astype(int)), tuple(center)
+        )
+        ring = cv.getRectSubPix(
+            frame, tuple(np.rint(size * 2.1).astype(int)), tuple(center)
+        )
+        x, y, w, h = clipped_rect(
+            np.array(ring.shape[1::-1]) / 2, size * 1.05, ring.shape
+        )
+        ring[y : y + h, x : x + w] = 0
+        h, s, v = cv.split(cv.cvtColor(inner, cv.COLOR_BGR2HSV))
+        color = (circular(h, self.hue) < 10) & (s > 40) & (v > 30)
+        if color.mean() < 0.60:
+            return
+        q = np.percentile(s[color], 22)
+        if q < 62:
+            return
+        self.sat = max(50, 0.87 * q)
+        if self.mask(ring).mean() > 0.091:
+            return
+        self.mass = 0.7
+        self.sample = tuple(np.maximum(7, np.rint(size * 0.72)).astype(int))
+        initial = self.find(frame, center, 0)
+        if initial is not None:
+            pos, self.mass = initial
+            self.offset = pos - center
+            self.active = np.linalg.norm(self.offset / self.size) < 0.24
+
+    def mask(self, frame):
+        h, s, v = cv.split(cv.cvtColor(frame, cv.COLOR_BGR2HSV))
+        return ((circular(h, self.hue) < 11) & (s >= self.sat) & (v > 25)).astype(
+            np.uint8
+        )
+
+    def find(self, frame, pred, lost):
+        expected = pred + self.offset
+        x, y, w, h = clipped_rect(
+            expected, self.size * (4.5 + min(lost, 6) * 0.5), frame.shape
+        )
+        if min(h, w) < 6:
+            return None
+        pixels = self.mask(frame[y : y + h, x : x + w])
+        weights = cv.boxFilter(
+            pixels, cv.CV_32F, self.sample, borderType=cv.BORDER_CONSTANT
+        )
+        yy, xx = np.ogrid[:h, :w]
+        gap = ((x + xx - expected[0]) / self.size[0]) ** 2 + (
+            (y + yy - expected[1]) / self.size[1]
+        ) ** 2
+        scores = weights / (1 + 0.18 * gap)
+        # A distant lookalike cannot take over during a short occlusion.
+        scores[gap > (0.91 + 0.065 * min(6, lost)) ** 2] = 0
+        _, peak, _, (u, v) = cv.minMaxLoc(scores)
+        if peak < 0.22 or weights[v, u] < max(0.21, self.mass * 0.28):
+            return None
+        # Subpixel centre of a stable colour maximum.
+        core = np.maximum(0, scores - 0.74 * peak)
+        core[
+            (abs(xx - u) > self.size[0] * 0.45) | (abs(yy - v) > self.size[1] * 0.45)
+        ] = 0
+        m = cv.moments(core.astype(np.float32))
+        return np.array(
+            [x + m["m10"] / m["m00"], y + m["m01"] / m["m00"]]
+        ) - self.offset, weights[v, u]
+
+
 class BoxTracker:
     def __init__(self, frame, gray, center, wh, vit):
         self.base = wh
@@ -159,6 +355,15 @@ class BoxTracker:
         self.velocity = np.zeros(2)
         self.lost = 0
         self.mark = ColorAnchor(frame, center, wh)
+        if self.mark.ellipse or self.mark.body:
+            self.mark.find(frame, center, 0)
+        # The top face of a carton may look like a coloured cap at just
+        # one viewpoint. Prefer a full-body mask if no ellipse fits.
+        if self.mark.cap and self.mark.pose is None:
+            body = ColorAnchor(frame, center, wh, look_for_lid=False)
+            if body.body and body.find(frame, center, 0) is not None:
+                self.mark = body
+        self.spot = ColorSpot(frame, center, wh, self.mark)
         self.vit = vit
         self.scale = np.ones(2)
         self.pattern_size = tuple(
@@ -168,6 +373,7 @@ class BoxTracker:
         self.texture = self.pattern.std() > 9
         self.age = 0
         self.background = gray
+        self.dark = np.mean(gray[::6, ::6] < 55) > 0.45
         # Dark sky and asphalt can dominate the global median during a pan.
         # Test stationary background on textured pixels outside the subject too.
         edge = cv.Canny(gray, 35, 90)
@@ -208,7 +414,11 @@ class BoxTracker:
             return None
         drift = cv.absdiff(self.background[::6, ::6], gray[::6, ::6])
         still = np.median(drift) <= 5 and np.mean(drift > 25) < 0.155
-        if still and len(self.landmarks) >= 28:
+        if (
+            still
+            and (self.dark or max(self.base) < 70 or np.median(drift) > 3)
+            and len(self.landmarks) >= 28
+        ):
             values = gray.flat[self.landmarks].astype(np.int16)
             still = (
                 np.mean(abs(values - self.background.flat[self.landmarks]) > 18) < 0.29
@@ -376,8 +586,27 @@ class BoxTracker:
             center = 0.6 * vit + 0.4 * pred
             quality = 0.4
         moving = self.moving_object(gray, prev + self.velocity)
+        # A moving hand can cover more pixels than the object it holds.
+        # Keep a stable detector lock until it loses support. An established
+        # foreground track can still depart from static clutter.
+        if (
+            moving is not None
+            and not self.foreground_age
+            and self.bright is None
+            and vit is not None
+            and self.vit_streak >= 2
+            and confidence >= 0.35
+            and (color is not None or support or quality >= 0.4)
+        ):
+            moving = None
         # Never let a frame difference displace a jointly confirmed landmark.
-        if support and color is not None and count >= 6 and score > 0.60:
+        if (
+            (self.still_frames < 12 or self.age > self.still_frames + 3)
+            and support
+            and color is not None
+            and count >= 6
+            and score > 0.60
+        ):
             moving = None
             self.foreground_age = 0
         if moving is not None and not (self.mark.active and self.mark.cap):
@@ -407,6 +636,34 @@ class BoxTracker:
             support = False
         else:
             self.foreground_age = 0
+        if self.spot.active:
+            spot = self.spot.find(frame, prev + self.velocity, self.lost)
+            if spot is not None:
+                center, strength = spot
+                quality = min(0.96, 0.46 + 0.50 * strength)
+                if (
+                    color is None
+                    or np.linalg.norm((color[0] - center) / self.base) > 0.25
+                ):
+                    ratio = None
+                elif support:
+                    center = 0.65 * color[0] + 0.35 * center
+                support = False
+            else:
+                quality = min(
+                    quality, 0.32 if vit is None or confidence < 0.5 else 0.55
+                )
+                support = False
+        elif (
+            self.bright is not None
+            and vit is not None
+            and self.vit_streak >= 2
+            and confidence > 0.4
+        ):
+            center = vit
+            support = False
+            quality = max(0.4, confidence)
+            ratio = None
         if quality >= 0.35:
             if self.lost:
                 self.velocity[:] = 0
@@ -427,11 +684,30 @@ class BoxTracker:
         self.center = np.clip(center, [0, 0], np.array(gray.shape[::-1]) - 1)
         return self.center, quality, support
 
+    def features(self, gray):
+        if self.mark.mask_roi is None:
+            return None
+        mask, (x, y) = self.mark.mask_roi
+        src = gray[y : y + mask.shape[0], x : x + mask.shape[1]]
+        # Include the outline and the printed surface, not the distant background.
+        contours = cv.findContours(mask, cv.RETR_EXTERNAL, cv.CHAIN_APPROX_SIMPLE)[0]
+        if not contours:
+            return None
+        hull = cv.convexHull(np.vstack(contours))
+        # Join printed faces across a seam, not across a large empty gap.
+        if cv.contourArea(hull) <= 2.75 * cv.countNonZero(mask):
+            cv.fillConvexPoly(mask, hull, 255)
+        mask = cv.dilate(mask, np.ones((5, 5), np.uint8))
+        corners = cv.goodFeaturesToTrack(src, 180, 0.008, 7, mask=mask)
+        if corners is None or len(corners) < 8:
+            return None
+        return corners.reshape(-1, 2) + np.float32([x, y])
+
     def rect(self, shape):
         return clipped_rect(self.center, self.size * 0.89, shape)
 
 
-def smooth_boxes(rows, corrections, fps):
+def smooth_boxes(rows, corrections, fps, small=False, rigid=False, spot=False):
     good = np.flatnonzero(rows[:, 4] >= 0.35)
     if not len(good):
         return
@@ -440,16 +716,27 @@ def smooth_boxes(rows, corrections, fps):
     offset[0] = 0
     # For well-observed boxes use optical flow at high frequencies. Colour
     # and detector updates have pixel quantisation and should correct drift.
-    sigma = max(1.2, min(7.5, (0.105 if len(good) > 0.95 * len(rows) else 0.043) * fps))
+    sigma = max(
+        1.2,
+        min(
+            7.5, (0.105 if not small and len(good) > 0.95 * len(rows) else 0.043) * fps
+        ),
+    )
+    if spot:
+        sigma = max(0.6, min(1.0, fps * 0.016))
     smooth = cv.GaussianBlur(
         offset, (1, 2 * round(3 * sigma) + 1), sigma, borderType=cv.BORDER_REPLICATE
     )
+    if rigid:
+        from stabilize import trend
+
+        smooth = trend(offset, max(1.2, 0.24 * fps))
     rows[:, :2] += smooth - offset
     # Pin the reference itself without adding its one-sided boundary
     # error to every subsequent frame of a fast pan.
     decay = (
         np.exp(-np.arange(len(rows))[:, None] / max(1.0, 0.06 * fps))
-        if np.linalg.norm(smooth[0]) > 1.25
+        if not rigid and np.linalg.norm(smooth[0]) > 1.25
         else 1.0
     )
     rows[:, :2] -= smooth[0] * decay

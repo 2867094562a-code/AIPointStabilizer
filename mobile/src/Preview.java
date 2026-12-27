@@ -21,6 +21,18 @@ final class Preview extends View {
         Music audio;
         Bitmap strip;
         Clip(long[] stamps,int duration){pts=stamps;ms=duration;}
+        // Use the exact motion sample, with an independent cursor. A seek to
+        // the nearest keyframe could reveal a discarded head or tail.
+        Bitmap thumbnail(int sample)throws IOException{
+            long us=Math.round(motion.stamps[sample]*ms*1000);
+            int index=Arrays.binarySearch(pts,us);
+            if(index<0)throw new IOException("无法定位保留段画面");
+            ByteBuffer b=pixels.asReadOnlyBuffer();
+            b.position(bytes*index);
+            Bitmap frame=Bitmap.createBitmap(w,h,Bitmap.Config.ARGB_8888);
+            frame.copyPixelsFromBuffer(b);
+            return frame;
+        }
     }
     static Clip build(Studio s,Uri src,MediaMetadataRetriever reader,int ms)throws Exception{
         long[] all=FrameTimes.read(s,src);

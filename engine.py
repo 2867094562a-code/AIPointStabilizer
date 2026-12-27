@@ -82,6 +82,36 @@ def fit(p, q):
     return M, len(p)
 
 
+def camera_shift(p, q, M, count, center):
+    """Refine only the translation at the image centre on broad consensus.
+
+    RANSAC can switch abruptly between depth layers in a tracking shot.
+    Three robust fits soften that switch. Keep its original roll and scale
+    for rendering, and avoid extrapolating from a tight cluster of points.
+    """
+    if count < max(12, 0.6 * len(p)) or np.any(np.ptp(p, axis=0) < 0.55 * center):
+        return np.zeros(2)
+    x, y = (p - center).T
+    u, v = (q - p).T
+    original = M[:2, :2] @ center + M[:2, 2] - center
+    shift = original
+    zoom, roll = M[0, 0] - 1, M[1, 0]
+    for _ in range(3):
+        dx = u - shift[0] - zoom * x + roll * y
+        dy = v - shift[1] - roll * x - zoom * y
+        weight = 1 / np.sqrt(1 + (dx * dx + dy * dy) / (1.4**2))
+        weight /= weight.sum()
+        ax, ay, au, av = (a @ weight for a in (x, y, u, v))
+        norm = (x * x + y * y) @ weight - ax * ax - ay * ay
+        if norm < 50:
+            return np.zeros(2)
+        zoom = ((x * u + y * v) @ weight - ax * au - ay * av) / norm
+        roll = ((x * v - y * u) @ weight - ax * av + ay * au) / norm
+        shift = np.array([au - zoom * ax + roll * ay, av - roll * ax - zoom * ay])
+    change = shift - original
+    return change if np.linalg.norm(change) <= 1.4 else np.zeros(2)
+
+
 def scene_depth(a, b):
     """Fallback for a small/occluded target. Require broad image support."""
     h, w = a.shape
@@ -252,7 +282,7 @@ def track(
         split = (anchor - lo + 1) / (hi - lo + 1) if anchor > lo else 0
         meta = (fps, W, H, lo, hi)
         if anchor > lo:
-            left, _ = _pass(
+            left, _, left_caps, left_rigid = _pass(
                 path,
                 points,
                 box,
@@ -263,7 +293,7 @@ def track(
                 True,
                 meta,
             )
-        rows, size = _pass(
+        rows, size, caps, rigid = _pass(
             path,
             points,
             box,
@@ -277,6 +307,13 @@ def track(
         if anchor > lo:
             left[:, :4] += rows[0, :4] - left[0, :4]
             rows = np.vstack((left[:0:-1], rows))
+            caps = left_caps[:0:-1] + caps
+            rigid = rigid and left_rigid
+        if box:
+            from boxtrack import apply_cap
+
+            if rigid or apply_cap(rows, caps, fps, anchor - lo):
+                refine = False
         if refine and len(rows) > 12:
             refine_body(path, rows, size, fps, np.array(box[2:]) * size, progress, lo)
     progress(1)
@@ -304,6 +341,8 @@ def _pass(path, points, box, progress, width, product, start, back, meta):
     rows = []
     prev = None
     corrections = []
+    caps = []
+    surface_count = 0
     outlines = []
     depth_steps = []
     zoom_steps = [0.0]
@@ -315,32 +354,33 @@ def _pass(path, points, box, progress, width, product, start, back, meta):
             if prev is None:
                 if box:
                     rect = tuple(map(int, np.array(box) * [w, h, w, h]))
-                    if min(rect[2:]) < 10:
+                    if min(rect[2:]) < 8:
                         raise ValueError("请扩大选框")
                     from boxtrack import BoxTracker, smooth_boxes
 
-                    tracker = None
-                    try:
-                        cfg = cv.TrackerVit_Params()
-                        cfg.net = model()
-                        tracker = cv.TrackerVit_create(cfg)
-                        tracker.init(f, rect)
-                    except (OSError, cv.error, ValueError, AttributeError):
-                        tracker = None
-                    target = BoxTracker(f, g, A, np.array(box[2:]) * [w, h], tracker)
-                    rect = target.rect(g.shape)
+                    target = BoxTracker(f, g, A, np.array(box[2:]) * [w, h], None)
+                    # A validated lid or broad coloured surface is a stronger
+                    # reference than a detector rectangle during a close orbit.
+                    # It also avoids the model download on the fast path.
+                    if target.mark.pose is None and target.features(g) is None:
+                        try:
+                            cfg = cv.TrackerVit_Params()
+                            cfg.net = model()
+                            tracker = cv.TrackerVit_create(cfg)
+                            tracker.init(f, rect)
+                            target.vit = tracker
+                        except (OSError, cv.error, ValueError, AttributeError):
+                            pass
                     if product:
                         from shape_track import Region, outline, fuse
 
                         region = Region(
                             f, tuple(map(int, np.array(box) * [w, h, w, h]))
                         )
-                p = (
-                    np.float32(np.array(points) * [w, h])
-                    if direct
-                    else corners(g, rect if box else None)
-                )
+                if not box and not direct:
+                    p = corners(g)
                 if direct:
+                    p = np.float32(np.array(points) * [w, h])
                     patches = [cv.getRectSubPix(g, (25, 25), tuple(pt)) for pt in p]
             else:
                 q, good = flow(prev, g, p)
@@ -377,6 +417,8 @@ def _pass(path, points, box, progress, width, product, start, back, meta):
                     ):
                         M[:2, :2] = np.eye(2)
                         M[:2, 2] = mapped - point
+                if not direct and not box and count >= 12:
+                    M[:2, 2] += camera_shift(p[good], q[good], M, count, A)
                 if not direct and count < 4:
                     M = np.eye(3)
                     score = 0
@@ -406,19 +448,30 @@ def _pass(path, points, box, progress, width, product, start, back, meta):
                     predicted = (T @ [*A, 1])[:2]
                     adj = center - predicted
                     T[:2, 2] += adj
-                    rect = target.rect(g.shape)
-                    p = corners(g, rect)
                 elif direct:
                     p = cv.transform(p[None], M[:2])[0]
                     p[good] = q[good]
                 else:
                     p = corners(g)
             if box:
+                surface = target.features(g)
+                if surface is not None:
+                    p = surface
+                    surface_count += 1
+                else:
+                    p = corners(g, target.rect(g.shape))
                 corrections.append(adj)
+                caps.append(target.mark.pose)
             if product:
                 # Estimate depth from the visible body, independently of lid rotation.
                 dz = np.nan
-                if prev is not None and region.wh[1] > region.wh[0] and outlines[-1]:
+                if (
+                    prev is not None
+                    and region.wh[1] > region.wh[0]
+                    and outlines[-1]
+                    and target.mark.pose is None
+                    and surface is None
+                ):
                     cx, cy = outlines[-1][:2]
                     rw, rh = region.wh * [1.26, 0.81]
                     area = tuple(
@@ -433,7 +486,11 @@ def _pass(path, points, box, progress, width, product, start, back, meta):
             prev = g
             xy = (T @ [*A, 1])[:2]
             if product:
-                outlines.append(outline(f, xy, region))
+                outlines.append(
+                    outline(f, xy, region)
+                    if target.mark.pose is None and surface is None
+                    else None
+                )
             rows.append(
                 [
                     *xy,
@@ -448,11 +505,14 @@ def _pass(path, points, box, progress, width, product, start, back, meta):
         if len(rows) < max(1, n - 1):
             raise ValueError("视频提前结束，请先转为恒定帧率 MP4")
         rows = np.array(rows)
+        rigid = surface_count >= 0.85 * len(rows) and np.mean(rows[:, 4] >= 0.35) > 0.95
         if box:
-            smooth_boxes(rows, corrections, fps)
+            smooth_boxes(
+                rows, corrections, fps, max(target.base) < 40, rigid, target.spot.active
+            )
             if not product:
                 rows[:, 3] = np.cumsum(zoom_steps)
-        if product:
+        if product and not rigid:
             # Outline fusion measures roll/depth. Respect the user's chosen centre.
             pos = rows[:, :2].copy()
             rows = fuse(rows, outlines, fps)
@@ -468,7 +528,7 @@ def _pass(path, points, box, progress, width, product, start, back, meta):
                 )
                 residual = depth - rows[:, 3]
                 rows[:, 3] += residual - blur(residual, max(1, fps * 0.25))
-        return rows, [w, h]
+        return rows, [w, h], caps, rigid
     finally:
         c.release()
 

@@ -104,6 +104,8 @@ def constrain(L, offset, size, fps, cap, product, edge=False):
     per frame with the estimated scale and rotation.
     """
     half = np.asarray(size, float) / 2
+    if np.allclose(L, np.eye(2), atol=1e-10, rtol=0) and np.max(np.abs(offset)) < 1e-7:
+        return np.tile(np.eye(3)[:2], (len(L), 1, 1)), 1.0
     cap = max(1.0, float(cap))
     safe = half - np.minimum(1.25, half * (1 - 1 / cap))
     inv = np.linalg.inv(L)
@@ -130,11 +132,13 @@ def constrain(L, offset, size, fps, cap, product, edge=False):
     # long camera moves intact. The crop is constant for the entire shot.
     limit = cap
     if product:
-        r = max(1, round(0.28 * fps))
+        # Budget for a one-second local excursion. Long orbits can drift
+        # gently instead of imposing a fixed 26% crop on every product.
+        r = max(1, round(0.50 * fps))
         kernel = np.ones((2 * r + 1, 1), np.uint8)
         travel = cv.dilate(requested, kernel) - cv.erode(requested, kernel)
         rapid = np.max((travel * 0.5 + span - safe) / half)
-        limit = min(cap, max(1.26, 1 / max(0.01, 1 - rapid)))
+        limit = min(cap, 1 / max(0.01, 1 - rapid))
     z = min(
         cap, max(1.0, float((span / safe).max()), min(limit, float(np.max(needed))))
     )
@@ -144,7 +148,7 @@ def constrain(L, offset, size, fps, cap, product, edge=False):
         shortfall = np.maximum(
             0.0, np.max(-bounds - requested, 0) - np.min(bounds - requested, 0)
         )
-        bounds += np.minimum(half * 0.098, shortfall * 0.5 + 0.01)
+        bounds += np.minimum(half * 0.08, shortfall * 0.5 + 0.01)
     lower, upper = -bounds - requested, bounds - requested
     if (lower > 0).any() or (upper < 0).any():
         # Binary search the smallest feasible peak velocity of the correction.
@@ -166,7 +170,19 @@ def constrain(L, offset, size, fps, cap, product, edge=False):
             hi = np.where(fits, mid, hi)
         v = np.maximum(hi * 1.10, (0.2 if edge else 3.5) / fps)
         l, u = floor(lower, v), -floor(-upper, v)
-        q = np.clip(np.zeros_like(l), l, u)
+        preferred = np.zeros_like(l)
+        if edge:
+            # When opposite edges cannot both be covered by one composition,
+            # steer once between the two extremes. Returning to zero in the
+            # middle of an orbit creates a visible second swing.
+            left, right = lower.max(0), upper.min(0)
+            start = lower.argmax(0)
+            gap = upper.argmin(0) - start
+            mix = np.clip((t - start) / np.where(gap == 0, 1, gap), 0, 1)
+            preferred = np.where(
+                left > right, left + mix * (right - left), np.clip(0, left, right)
+            )
+        q = np.clip(preferred, l, u)
         # Smooth the allowed path and project back onto the hard bounds.
         for factor in (0.32, 0.18, 0.08, 0.035):
             q = np.clip(blur(q, max(0.65, fps * factor)), l, u)

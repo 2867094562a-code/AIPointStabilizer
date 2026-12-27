@@ -46,16 +46,19 @@ final class Core implements AutoCloseable {
         for(byte b:md.digest())hex.append(String.format("%02x",b&255));
         if(!hex.toString().equals(hash)){path.delete();throw new IOException("模型校验未通过，请重试");}
     }
-    Core(Context context,boolean neural)throws Exception{
-        if(!neural)return;
+    private final Context context;
+    Core(Context context){this.context=context;}
+    private void loadModel()throws Exception{
         File dir=context.getDir("rife46",Context.MODE_PRIVATE);
         model(context,dir,"flownet.param","724569596bcd1e7b9fa50455c604777ebed99746d2ef40aa86e31b5725f1053c");
         model(context,dir,"flownet.bin","f334ed2260149ce0188a6dcf049844e8b0cdd912e01cbcfb63553157d2508958");
         handle=load(dir.getAbsolutePath());
         if(handle==0)throw new IOException("RIFE 模型加载失败");
     }
-    void write(Image img,Bitmap a,Bitmap b,float t)throws IOException{
+    void write(Image img,Bitmap a,Bitmap b,float t)throws Exception{
         if(img==null)throw new IOException("设备不支持 YUV 编码");
+        // Same-rate exports and nearest-frame sampling never need weights.
+        if(handle==0&&t>0&&t<1)loadModel();
         int n=output(handle,a,b,t,buffers(img),layout(img));
         if(n<0)throw new IOException(n==-2?"RIFE 推理失败":"编码器平面不可用");
         mixed+=n;

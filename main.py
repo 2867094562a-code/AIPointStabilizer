@@ -83,7 +83,7 @@ class App(Studio):
         self.r = r
         self.retiring = []
         self.lan_host = self.lan_window = None
-        r.title("AI Point Stabilizer  ·  Windows 0.11.2")
+        r.title("AI Point Stabilizer  ·  Windows 0.11.3")
         r.configure(bg=ui.BG)
         r.minsize(1080, 655)
         r.geometry(
@@ -235,6 +235,10 @@ class App(Studio):
             self.r.withdraw()
             self.r.after(100, self.close)
             return
+        # The Tcl interpreter may still process pending events after destroy.
+        # Remove the recurring poll and preview callbacks before their commands.
+        self.r.after_cancel(self.poll_timer)
+        self.r.after_cancel(self.pump_timer)
         self.r.destroy()
 
     def note(self, s):
@@ -266,7 +270,7 @@ class App(Studio):
         threading.Thread(target=run, daemon=True).start()
 
     def poll(self):
-        self.r.after(75, self.poll)
+        self.poll_timer = self.r.after(75, self.poll)
         while not self.jobs.empty():
             fn, x = self.jobs.get()
             if fn == "clip_result":
@@ -364,7 +368,9 @@ class App(Studio):
         if self.rows is None or batch.issue(batch.state(self)):
             return None, "请先分析当前片段和代理画质"
         lo, hi = self.active_span()
-        return recommend(self.adjusted[lo:hi], self.size, self.fps)
+        return recommend(
+            self.adjusted[lo:hi], self.size, self.fps, product=self.mode == 4
+        )
 
     def apply_suggestion(self):
         if self.busy:
@@ -1251,17 +1257,32 @@ class App(Studio):
             ent.pack(side="left")
             return v
 
-        start = field("入点 / 秒", round(data["start"], 4))
-        btn(row, "用当前帧", lambda: start.set(round(self.i / self.fps, 4)))
-        end = field("出点 / 秒", round(data["end"], 4))
-        btn(row, "用当前帧", lambda: end.set(round((self.i + 1) / self.fps, 4)))
-        btn(row, "全片", lambda: (start.set(0), end.set(round(dur, 4))))
+        # Keep frame timestamps exact while displaying short decimal seconds.
+        # Rounding 1/24 to 0.0417 would move a half-open range by one frame.
+        originals = {}
+
+        def set_time(var, seconds):
+            text = str(round(seconds, 4))
+            originals[str(var)] = (text, seconds)
+            var.set(text)
+
+        def read_time(var):
+            text, seconds = originals[str(var)]
+            return seconds if var.get() == text else float(var.get())
+
+        start = field("入点 / 秒", "")
+        set_time(start, data["start"])
+        btn(row, "用当前帧", lambda: set_time(start, self.i / self.fps))
+        end = field("出点 / 秒", "")
+        set_time(end, data["end"])
+        btn(row, "用当前帧", lambda: set_time(end, (self.i + 1) / self.fps))
+        btn(row, "全片", lambda: (set_time(start, 0), set_time(end, dur)))
         graph = tk.Canvas(w, width=760, height=218, bg=BG, highlightthickness=0)
         graph.pack(fill="x", pady=6)
 
         def values():
-            a = float(start.get())
-            b = float(end.get())
+            a = read_time(start)
+            b = read_time(end)
             if not (0 <= a < b <= dur + 0.001):
                 raise ValueError("请检查入点和出点")
             return a, min(b, dur)
@@ -1340,7 +1361,7 @@ class App(Studio):
         visual = tk.BooleanVar(value=False)
         tk.Checkbutton(
             row,
-            text="发送 9 张缩略图",
+            text="发送保留段缩略图",
             variable=visual,
             bg=PANEL,
             fg=FG,
@@ -1359,16 +1380,16 @@ class App(Studio):
             height=3,
             anchor="w",
             text=data.get("reason")
-            or "仅发送运动统计和要求。请核对上方服务商。临时填写的 Key 不会保存。",
+            or "仅发送保留段的运动统计和要求。请核对上方服务商。临时填写的 Key 不会保存。",
         )
         message.pack(fill="x")
         self.editor_status = message
 
         def toggle_vision(*args):
             message.config(
-                text="视觉剪辑将向所选模型发送最多 9 张长边 512 像素的抽帧、时间码、鼓点及要求。不会上传音频或完整视频。"
+                text="视觉剪辑只从当前入点至出点抽取最多 9 张长边 512 像素的画面，向所选模型发送缩略图、时间码、鼓点及要求。不会上传音频或完整视频。"
                 if visual.get()
-                else "仅发送运动统计和文字要求。"
+                else "仅发送保留段的运动统计和文字要求。"
             )
 
         visual.trace_add("write", toggle_vision)
@@ -1383,13 +1404,31 @@ class App(Studio):
                 return
 
             use_visual = visual.get()
+            try:
+                bounds = values()
+                if not use_visual and self.span:
+                    # Tracking uses nearest-frame boundaries. The advisor may
+                    # only read frames inside both the cut and tracked range.
+                    lo, hi = e.interval(
+                        dict(start=bounds[0], end=bounds[1]), self.n, self.fps
+                    )
+                    if not self.span[0] <= lo < hi <= self.span[1]:
+                        raise ValueError("当前区间超出已分析范围，请先重新分析")
+                    bounds = (
+                        max(bounds[0], lo / self.fps),
+                        min(bounds[1], hi / self.fps),
+                    )
+                mimo.segment(self.n, self.fps, bounds)
+            except ValueError as exc:
+                message.config(text=str(exc))
+                return
             current_beats = list(beats)
 
             def done(d):
                 if not w.winfo_exists():
                     return
-                start.set(d["start"])
-                end.set(d["end"])
+                set_time(start, d["start"])
+                set_time(end, d["end"])
                 preset(d["speeds"])
                 hero.set(str(d.get("hero", round((d["start"] + d["end"]) / 2, 3))))
                 message.config(text=d["reason"])
@@ -1404,11 +1443,25 @@ class App(Studio):
             self.job(
                 lambda p: (
                     vision.plan(
-                        self.path, token, task, current_beats, model, service, endpoint
+                        self.path,
+                        token,
+                        task,
+                        current_beats,
+                        model,
+                        service,
+                        endpoint,
+                        bounds=bounds,
                     )
                     if use_visual
                     else mimo.recommend(
-                        self.adjusted, self.fps, token, task, model, service, endpoint
+                        self.adjusted,
+                        self.fps,
+                        token,
+                        task,
+                        model,
+                        service,
+                        endpoint,
+                        bounds=bounds,
                     )
                 ),
                 done,
@@ -1576,7 +1629,7 @@ class App(Studio):
         label(w, "模型服务   ·   调参与 AI 剪辑共用", "top", FG, 14, True)
         label(
             w,
-            "保存后由 Windows 当前账户加密。测试和调参只发送文字，可能产生费用。",
+            "仅点击保存后写入本机加密配置。测试及调参不发送画面，可能产生费用。",
             "top",
             DIM,
             9,
@@ -1599,6 +1652,21 @@ class App(Studio):
             )
             entry.pack(side="right")
             fields.append(entry)
+        use_stats = tk.BooleanVar(value=False)
+        ready = self.rows is not None and not batch.issue(batch.state(self))
+        tk.Checkbutton(
+            w,
+            text="附上保留段的匿名运动统计，让模型选择防抖模式"
+            if ready
+            else "分析片段后可附上运动统计，让模型选择防抖模式",
+            variable=use_stats,
+            state="normal" if ready else "disabled",
+            bg=PANEL,
+            fg=FG,
+            selectcolor=BG,
+            activebackground=PANEL,
+            activeforeground=FG,
+        ).pack(anchor="w", pady=2)
         status = label(w, "", "top", DIM, 9)
         self.editor_status = status
         urlvar = w.urlvar = tk.StringVar()
@@ -1636,6 +1704,23 @@ class App(Studio):
                     status.config(text="已清除此服务的本机配置")
                     return
                 validate(url, model, goal if action == "apply" else "ok")
+                stats = None
+                modes = ()
+                if action == "apply" and use_stats.get():
+                    lo, hi, _, _ = mimo.segment(
+                        self.n, self.fps, (self.cut["start"], self.cut["end"])
+                    )
+                    left, right = self.active_span()
+                    stats = mimo.describe(
+                        self.adjusted[max(lo, left) : min(hi, right)],
+                        self.size,
+                        self.fps,
+                    )
+                    modes = tuple(
+                        k
+                        for k in PROFILES
+                        if (k in ("商品环绕", "盒装防抖")) == (self.mode == 4)
+                    )
                 if not key and url.startswith("https://"):
                     raise ValueError("请填写 API Key")
                 if action == "save":
@@ -1656,8 +1741,13 @@ class App(Studio):
                     if w.winfo_exists():
                         status.config(text="连接成功 · 点击保存后可在 AI 剪辑中使用")
                     return
+                mode = params.pop("mode", None)
+                if mode:
+                    self.use_profile(mode)
                 for k, v in params.items():
                     self.v[k].set(v)
+                    if k in self.labels:
+                        self.labels[k].config(text=f"{v}%")
                 self.update()
                 self.note(
                     "模型参数已应用"
@@ -1665,14 +1755,16 @@ class App(Studio):
                     else "已更新参数，分析视频后查看效果"
                 )
                 if w.winfo_exists():
-                    status.config(text="已应用本次参数 · 如需保留服务配置，请点击保存")
+                    status.config(
+                        text=f"{mode or '已应用'}  ·  强度 {params['strength']}%   平滑 {params['smooth']}%   保留 {params['keep']}%   放大上限 {params['zoom']}%"
+                    )
 
             status.config(text="等待模型响应…")
             self.job(
                 lambda p: (
                     complete(name, url, model, key, "请只回复 OK", 64)
                     if action == "test"
-                    else suggest(name, url, model, key, goal)
+                    else suggest(name, url, model, key, goal, stats=stats, modes=modes)
                 ),
                 done,
             )
@@ -1681,7 +1773,7 @@ class App(Studio):
         for title, action in [
             ("保存配置", "save"),
             ("测试连接", "test"),
-            ("发送文字并应用建议", "apply"),
+            ("发送并应用建议", "apply"),
             ("忘记配置", "forget"),
         ]:
             btn(

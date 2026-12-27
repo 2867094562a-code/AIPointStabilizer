@@ -99,7 +99,7 @@ class Studio:
         self.sync_lanes()
         r.bind("[", lambda _: self.trim(True))
         r.bind("]", lambda _: self.trim(False))
-        r.after(15, self.pump)
+        self.pump_timer = r.after(15, self.pump)
 
     def library(self, left):
         self.shelf = tk.Canvas(
@@ -482,7 +482,9 @@ class Studio:
         )
 
     def pump(self):
-        self.r.after(3 if self.playing or self.seq is not None else 45, self.pump)
+        self.pump_timer = self.r.after(
+            3 if self.playing or self.seq is not None else 45, self.pump
+        )
         m = self.media
         if not m:
             return

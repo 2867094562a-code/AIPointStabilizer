@@ -292,17 +292,17 @@ public final class Studio extends Activity {
             prompt.show();return;
         }
         boolean aiBox=!locked&&plan!=null&&plan.box!=null;
-        if(aiBox&&lo!=0){
+        if(aiBox&&(plan.reference<lo||plan.reference>=hi)){
             finishCut(next,plan);
             page(0);editBox();
-            note("AI 框对应的首帧已裁掉，请在当前帧重新框选");
+            note("AI 框对应的参考帧已裁掉，请在当前帧重新框选");
             return;
         }
         if(!aiBox&&(!locked||(lo==product.trackedLo&&hi==product.trackedHi))){
             finishCut(next,plan);return;
         }
         double[] box=aiBox?plan.box:product.roi;
-        int at=aiBox?0:product.reference;
+        int at=aiBox?plan.reference:product.reference;
         boolean cap=aiBox?plan.product.matches(".*[瓶罐盖].*"):product.preferCap;
         setBusy(true);note("正在重新跟踪保留片段…");
         worker.execute(()->{
@@ -477,7 +477,7 @@ public final class Studio extends Activity {
         setBusy(false);note("AI 方案已生成，确认后应用");
         int[] range=motion.range(a.start,a.end,ms);
         String lock=product.centers!=null?(product.reference>=range[0]&&product.reference<range[1]?"保留已有锁定":"需重新框选"):
-            a.box==null?"":range[0]==0?"使用 AI 商品框":"需在保留段框选";
+            a.box==null?"":a.reference>=range[0]&&a.reference<range[1]?"使用 AI 商品框":"需在保留段框选";
         String txt=a.why+String.format(Locale.US,"\n\n%s  ·  %d%%    %s\n剪辑 %.2f – %.2f s     高光 %.2f s\n速度 %s\n%s",Motion.MODES[a.mode],a.strength,lock,a.start,a.end,a.hero,Arrays.toString(a.speeds),song==null?"套用内置 120 BPM 配乐并卡点":"按所选配乐卡点");
         Sheet sheet=new Sheet(a.product+" · AI 方案");
         sheet.detail(txt);
@@ -696,8 +696,15 @@ public final class Studio extends Activity {
         String[] reason={"轻微手震，减少裁切","上下起伏或旋转，增强多向补偿",
             "保留持续横移，减弱纵向晃动","锁住机位，适合静态构图","优先稳住主体中心",
             "抑制画面忽大忽小，保留缓慢推近","横跳或突然颠簸，固定倍率，不额外旋转"};
-        if(product.centers!=null&&product.quality<.6)
-            sheet.detail("跟踪信心较低，建议先定位跟丢位置并重新框选。");
+        int[] range=motion.range(timeline.start,timeline.end,ms);
+        if(product.weak(motion,range[0],range[1])){
+            int lost=product.lostAt(motion,range[0],range[1]);
+            sheet.detail((lost>=0?"主体连续丢失。":"跟踪信心较低。")+"建议在清晰帧重新框选，以下推荐依据全局运动。");
+            sheet.action("定位跟丢位置",false,()->{
+                if(lost<0)locate();
+                else jump(motion.stamps[lost]*ms*.001);
+            });
+        }
         sheet.detail("当前片段建议使用「"+Motion.MODES[recommended]+"」。"+reason[recommended]+"。");
         sheet.action("应用推荐 · "+Motion.MODES[recommended],true,()->{
             amount=recommended==0?80:100;raw=false;comparison();select(recommended);
@@ -720,17 +727,18 @@ public final class Studio extends Activity {
         if(motion!=null){
             int[] range=motion.range(timeline.start,timeline.end,ms);
             if(range[0]>=range[1]){data=null;note("未找到有效画面");return;}
-            recommended=motion.recommend(range[0],range[1]);
+            recommended=product.recommend(motion,range[0],range[1]);
             recommend.setText(id==Motion.IMPACT?"急抖修复 ▾":"推荐 ▾");
             recommend.setBackground(round(id==Motion.IMPACT?ACC:PANEL,15));
             recommend.setTextColor(id==Motion.IMPACT?Color.WHITE:BLUE);
             data=product.solve(motion,mode,amount,range[0],range[1]);
             roi.setText(product.centers==null?"手动框选":"重新框选");
-            roi.setTextColor(product.centers==null?FG:MINT);
+            boolean weak=product.weak(motion,range[0],range[1]);
+            roi.setTextColor(product.centers==null||weak?FG:MINT);
             screen.refresh();overlay.invalidate();
             double zoom=1;for(double[] a:data)zoom=Math.max(zoom,a[3]);
-            String info=Motion.MODES[id]+(product.centers==null?"":" · 已锁定");
-            String tip=product.centers!=null&&product.quality<.6?"跟踪较弱，建议重框":
+            String info=Motion.MODES[id]+(product.centers==null?"":weak?" · 需复核":" · 已锁定");
+            String tip=weak?"跟踪较弱，点推荐定位":
                 (id==recommended?"已用推荐模式":"推荐 · "+Motion.MODES[recommended]);
             status.setText(info+"  ·  放大 "+Math.round(zoom*100)+"%\n"+tip);
             apply();
@@ -830,7 +838,7 @@ public final class Studio extends Activity {
         EditText base=input(panel,"HTTPS Base URL"),model=input(panel,"模型名"),key=input(panel,"API Key · 点击保存后在本机加密存储");
         key.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
         key.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_PASSWORD);
-        CheckBox see=new CheckBox(this);see.setText("发送 7 张缩略图，识别商品与镜头");panel.addView(see);
+        CheckBox see=new CheckBox(this);see.setText("发送保留段缩略图，识别商品与镜头");panel.addView(see);
         ModelStore store=new ModelStore(this);
         TextView info=new TextView(this);info.setTextColor(DIM);panel.addView(info);
         base.addTextChangedListener(new android.text.TextWatcher(){
@@ -845,7 +853,7 @@ public final class Studio extends Activity {
                 try{
                     String[] saved=store.load(i);
                     base.setText(saved[0]);model.setText(saved[1]);key.setText(saved[2]);
-                    info.setText("保存使用本机密钥库。默认只发统计，勾选后发送画面，可能产生费用。");
+                    info.setText("保存使用本机密钥库。默认只发保留段统计，勾选后发送至多 7 帧，可能产生费用。");
                 }catch(Exception ex){
                     base.setText(Advisor.bases[i]);model.setText(Advisor.models[i]);key.setText("");
                     info.setText("无法解密，请重新填写并保存");
@@ -874,12 +882,12 @@ public final class Studio extends Activity {
             if(secret.isEmpty()||address.isEmpty()||name.isEmpty()){info.setText("请填写地址、模型和 API Key");return;}
             try{Advisor.endpoint(address);}catch(Exception ex){info.setText("请检查 HTTPS 地址");return;}
             if(busy)return;
+            Timeline keep=timeline.copy();
+            Preview.Clip current=screen.clip;
             setBusy(true);info.setText("正在请求模型建议…");note("正在请求模型建议…");
             worker.execute(()->{
-                MediaMetadataRetriever r=new MediaMetadataRetriever();
                 try{
-                    if(visual)r.setDataSource(this,src);
-                    Advisor a=Advisor.ask(address,name,secret,motion,visual?r:null,ms);
+                    Advisor a=Advisor.ask(address,name,secret,current.motion,visual?current::thumbnail:null,current.ms,keep.start,keep.end,current.product);
                     runOnUiThread(()->{
                         if(isDestroyed())return;
                         setBusy(false);
@@ -890,7 +898,7 @@ public final class Studio extends Activity {
                     String why=e.getMessage();
                     String msg=why!=null&&why.matches("HTTP [0-9]{3}")?why+" 请核对密钥和模型":"请求未完成，请检查网络、模型和返回格式";
                     runOnUiThread(()->{if(!isDestroyed()){setBusy(false);info.setText(msg);note(msg);}});
-                }finally{try{r.release();}catch(Exception ignored){}}
+                }
             });
         });
         sheet.show();

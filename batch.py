@@ -106,7 +106,7 @@ def apply_stabilization(clips, preset=None):
     applied = {}
     for d in clips:
         name = preset
-        if d["mode"] == 4:
+        if name is not None and (d["mode"] == 4) != (name in ("商品环绕", "盒装防抖")):
             continue
         if name is None:
             if not current(d):
@@ -114,7 +114,9 @@ def apply_stabilization(clips, preset=None):
             lo, hi = bounds(d)
             keys = valid_keys(d["keys"], d["anchor"], lo, hi)
             rows = adjust(d["rows"], d["size"], keys, d["anchor"], lo, hi)
-            name, _ = recommend(rows[lo:hi], d["size"], d["fps"])
+            name, _ = recommend(
+                rows[lo:hi], d["size"], d["fps"], product=d["mode"] == 4
+            )
             if not name:
                 continue
         d["profile"] = name
@@ -126,7 +128,7 @@ def apply_stabilization(clips, preset=None):
                 )
             )
         )
-        d["settings"].update(lock=bool(d["mode"]), crop=True)
+        d["settings"].update(lock=bool(d["mode"]) or PROFILES[name][4], crop=True)
         if name == "手持轻稳" and d["mode"] == 3:
             d["settings"]["scale"] = True
         applied[name] = applied.get(name, 0) + 1
@@ -740,7 +742,7 @@ def panel(a):
         result = " · ".join(f"{key} {n} 条" for key, n in counts.items())
         skipped = len(a.paths) - sum(counts.values())
         if not result:
-            result = "请先全部分析，确认跟踪质量。商品模式保留原预设"
+            result = "请先分析并检查跟踪质量，选用与跟踪方式匹配的预设"
         msg.config(text=result + (f" · 跳过 {skipped} 条" if skipped else ""))
 
     modes = tk.Menu(w, tearoff=False, bg=ui.PANEL, fg=ui.FG)

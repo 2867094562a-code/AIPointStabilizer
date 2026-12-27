@@ -1,6 +1,6 @@
 # Tracking selects landmarks. Presets select which motion is compensated.
 PROFILES = {
-    "急抖修复": (100, 54, 100, 119, False, False, False),
+    "急抖修复": (100, 74, 100, 119, False, False, False),
     "推拉防抖": (100, 44, 100, 116, False, False, True),
     "手持轻稳": (80, 42, 92, 110, False, True, False),
     "云台步行": (100, 63, 100, 122, False, False, True),

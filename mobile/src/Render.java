@@ -77,7 +77,7 @@ final class Render {
             enc.configure(fmt,null,null,MediaCodec.CONFIGURE_FLAG_ENCODE);enc.start();
             int i=0,vid=-1,idle=0;
             MediaCodec.BufferInfo info=new MediaCodec.BufferInfo();
-            try(Frames frames=new Frames(c,src,reader);Core flow=new Core(c,neural);
+            try(Frames frames=new Frames(c,src,reader);Core flow=new Core(c);
                 Pair pair=new Pair(frames,w,h,pts,duration,motion,data)){
                 while(true){
                     if(Thread.currentThread().isInterrupted())throw new InterruptedException();
@@ -89,6 +89,7 @@ final class Render {
                             else{
                                 double pos=FrameTimes.inCut(pts,timeline,timeline.source(i/60.),duration);
                                 if(pos<0)throw new IOException("片段内没有可用画面");
+                                pos=FrameTimes.exportPosition(pos,neural);
                                 int a=(int)pos,b=(int)Math.ceil(pos);
                                 Bitmap before=pair.at(a),after=a==b?pair.images[1-a%2]:pair.at(b);
                                 flow.write(enc.getInputImage(in),before,after,(float)(pos-a));
